@@ -1,6 +1,5 @@
 # nicegui_reports_fixed.py
 import os
-import logging
 import pandas as pd
 from datetime import datetime, timezone
 from nicegui import ui, run
@@ -12,20 +11,19 @@ from course_reports import (
 )
 import math
 
+# Импорт модуля конфигурации
+from config.logging_config import setup_logging, get_logger
+
 # === НАСТРОЙКИ ===
 DAYS_OK = 5
 DEFAULT_DAYS_MAX = 30
 
 # === ЛОГИРОВАНИЕ ===
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s",
-    handlers=[
-        logging.FileHandler("reports.log"),
-        logging.StreamHandler(),
-    ],
-)
-logger = logging.getLogger(__name__)
+setup_logging()
+logger = get_logger(__name__)
+
+# Импортируем дополнительные функции для контекстного логирования
+from config.logging_config import set_log_context, clear_log_context
 
 
 class ReportsApp:
@@ -57,7 +55,9 @@ class ReportsApp:
     def setup_routes(self):
         @ui.page("/download/{filename}")
         async def download_file(filename: str):
-            file_path = os.path.join(GRADES_DIR, filename)
+            # Используем путь к файлам отчетов из переменной окружения TUTOR_ROOT
+            grades_dir = os.path.join(os.environ.get("TUTOR_ROOT", "../.."), "data/openedx-media/grades")
+            file_path = os.path.join(grades_dir, filename)
             if os.path.exists(file_path):
                 # Возвращаем download напрямую
                 return await ui.download(file_path, filename)
@@ -112,6 +112,9 @@ class ReportsApp:
 
     # --- Загрузка данных ---
     async def load_data(self):
+        # Устанавливаем контекст для логирования
+        set_log_context("interface", "nicegui")
+        
         try:
             self.status_label.set_text("Загружаем список курсов...")
             self.courses = await run.io_bound(get_all_courses)
@@ -139,6 +142,9 @@ class ReportsApp:
         except Exception as e:
             logger.exception("Ошибка загрузки данных: %s", e)
             self.status_label.set_text(f"Ошибка загрузки данных: {e}")
+        finally:
+            # Очищаем контекст после завершения операции
+            clear_log_context()
 
     # --- Обновление значений фильтров и слайдера ---
     def update_filters(self):

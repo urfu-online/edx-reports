@@ -1,35 +1,37 @@
 # reports.py (Streamlit interface)
 import os
-import logging
 import pandas as pd
 import streamlit as st
 from datetime import datetime, timezone
 from course_reports import (
-    get_all_courses, 
-    scan_grade_reports, 
+    get_all_courses,
+    scan_grade_reports,
     process_courses_data,
     GRADES_DIR
 )
+
+# Импорт модуля конфигурации
+from config.logging_config import setup_logging, get_logger
 
 # === НАСТРОЙКИ ===
 DAYS_OK = 5
 
 # === ЛОГИРОВАНИЕ ===
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler('reports.log'),
-        logging.StreamHandler()
-    ]
-)
-logger = logging.getLogger(__name__)
+setup_logging()
+logger = get_logger(__name__)
+
+# Импортируем дополнительные функции для контекстного логирования
+from config.logging_config import set_log_context, clear_log_context
 
 # === STREAMLIT ===
 st.set_page_config("Отчеты по курсам Open edX", layout="wide")
 st.title("📊 Отчеты по курсам Open edX")
 
 # Получаем курсы
+# Устанавливаем контекст для логирования
+set_log_context("interface", "streamlit")
+set_log_context("operation", "load_courses")
+
 with st.spinner("Загружаем список курсов..."):
     try:
         courses = get_all_courses()
@@ -38,9 +40,19 @@ with st.spinner("Загружаем список курсов..."):
         logger.error(f"Ошибка загрузки курсов: {e}")
         st.error(f"Ошибка загрузки курсов: {e}")
         st.stop()
+    finally:
+        # Очищаем контекст после завершения операции
+        clear_log_context()
+
+# Устанавливаем контекст для логирования
+set_log_context("interface", "streamlit")
+set_log_context("operation", "scan_reports")
 
 df_reports = scan_grade_reports(GRADES_DIR)
 logger.info(f"Сканирование завершено. Обработано файлов: {len(df_reports)}, найдено отчетов: {len(df_reports)}")
+
+# Очищаем контекст после завершения операции
+clear_log_context()
 
 # Обрабатываем данные курсов и отчетов
 df_all = process_courses_data(courses, df_reports)

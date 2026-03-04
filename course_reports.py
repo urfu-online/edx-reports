@@ -1,47 +1,56 @@
 # course_reports.py
 import os
 import re
-import logging
-import requests
 import pandas as pd
 from datetime import datetime, timezone
 from typing import List, Dict, Any
 
+# Импорт модуля конфигурации
+from config.settings import settings
+from config.logging_config import setup_logging, get_logger
+
+# Импорт API клиента
+from api.client import OpenEdxApiClient
+
 # === НАСТРОЙКИ ===
-BASE_URL = "https://courses.openedu.urfu.ru"
 GRADES_DIR = os.path.join(os.environ.get("TUTOR_ROOT", "../.."), "data/openedx-media/grades")
 DAYS_OK = 5
 
 # === ЛОГИРОВАНИЕ ===
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler('reports.log'),
-        logging.StreamHandler()
-    ]
-)
-logger = logging.getLogger(__name__)
+setup_logging()
+logger = get_logger(__name__)
 
-# === API ===
+# Импортируем дополнительные функции для контекстного логирования
+from config.logging_config import set_log_context, clear_log_context
+
+
 def get_all_courses() -> List[Dict[str, Any]]:
-    """Получает список всех курсов с платформы"""
-    logger.info("Начало загрузки списка курсов")
-    courses = []
-    page = 1
-    session = requests.Session()
-    while True:
-        params = {"page": page, "page_size": 100}
-        r = session.get(f"{BASE_URL}/api/courses/v1/courses/", params=params, timeout=15)
-        r.raise_for_status()
-        data = r.json()
-        logger.debug(f"Получена страница {page} с {len(data.get('results', []))} курсами")
-        courses.extend(data.get("results", []))
-        if not data.get("next"):
-            logger.info(f"Загрузка курсов завершена. Всего курсов: {len(courses)}")
-            break
-        page += 1
-    return courses
+    """Получает список всех курсов с платформы через API клиент"""
+    # Устанавливаем контекст для логирования
+    set_log_context("operation", "get_all_courses")
+    
+    logger.info("Начало загрузки списка курсов через API клиент")
+    
+    try:
+        # Создаем клиент API
+        api_client = OpenEdxApiClient()
+        
+        # Аутентифицируемся
+        api_client.authenticate()
+        logger.info("✅ Успешная аутентификация через API клиент")
+        
+        # Получаем список курсов
+        courses = api_client.get_courses_list()
+        logger.info(f"Загрузка курсов завершена. Всего курсов: {len(courses)}")
+        
+        return courses
+    except Exception as e:
+        logger.error(f"❌ Ошибка при получении списка курсов: {str(e)}", exc_info=True)
+        return []
+    finally:
+        # Очищаем контекст после завершения операции
+        clear_log_context()
+
 
 def extract_course_short_id(course_id: str) -> str:
     """Приводим course_id к формату файлов, например course-v1:UrFU+PYTHON+2025_fall -> UrFU_PYTHON_2025_fall"""
@@ -54,12 +63,14 @@ def extract_course_short_id(course_id: str) -> str:
     logger.debug(f"Короткий ID курса: {short_id}")
     return short_id
 
+
 def extract_course_run(course_id: str) -> str:
     """Извлекаем запуск курса (RUN), например 2025_fall"""
     logger.debug(f"Извлечение запуска курса: {course_id}")
     run = course_id.split("+")[-1]
     logger.debug(f"Запуск курса: {run}")
     return run
+
 
 # === Локальный разбор файлов ===
 def parse_filename(filename: str):
@@ -82,7 +93,12 @@ def parse_filename(filename: str):
         "date": report_dt,
     }
 
+
 def scan_grade_reports(base_dir: str):
+    # Устанавливаем контекст для логирования
+    set_log_context("operation", "scan_grade_reports")
+    set_log_context("base_dir", base_dir)
+    
     logger.info(f"Начало сканирования директории отчетов: {base_dir}")
     rows = []
     file_count = 0
@@ -98,6 +114,7 @@ def scan_grade_reports(base_dir: str):
     if not rows:
         return pd.DataFrame(columns=["course_id", "report_type", "date", "path"])
     return pd.DataFrame(rows)
+
 
 def process_courses_data(courses, df_reports):
     """Обрабатывает данные курсов и отчетов для отображения в таблице"""

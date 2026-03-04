@@ -1,0 +1,7 @@
+{
+  "get_students_profile": "get_students_features/csv",
+  "get_students_who_may_enroll": "get_students_who_may_enroll",
+  "get_student_anonymized_ids": "get_anon_ids",
+  "grade_report": "calculate_grades_csv",
+  "problem_grade_report": "problem_grade_report"
+}

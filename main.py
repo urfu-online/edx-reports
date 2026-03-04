@@ -5,417 +5,157 @@
 """
 
 import os
-import requests
-import logging
 import time
 import json
-import urllib.parse
-from typing import List, Dict, Any, Tuple
-from dotenv import load_dotenv
-from requests.exceptions import RequestException
+from typing import List, Dict, Any, Tuple, Sequence
+import argparse
+from dataclasses import dataclass
+
+# Импорт модуля конфигурации
+from config.settings import settings
+from config.logging_config import setup_logging, get_logger
+from api.client import OpenEdxApiClient, ReportDefinition
 
 # -----------------------------
 # Настройка логгера
 # -----------------------------
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - [%(filename)s:%(lineno)d] - %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S"
-)
-logger = logging.getLogger(__name__)
+setup_logging()
+logger = get_logger(__name__)
+
+# Импортируем дополнительные функции для контекстного логирования
+from config.logging_config import set_log_context, clear_log_context
 
 # -----------------------------
-# Загрузка переменных окружения
-# -----------------------------
-load_dotenv()
-
-# -----------------------------
-# Глобальные переменные
-# -----------------------------
-BASE_URL = os.getenv("OPENEDU_BASE_URL", "https://courses.openedu.urfu.ru").rstrip("/")
-USERNAME = os.getenv("OPENEDU_USERNAME")
-PASSWORD = os.getenv("OPENEDU_PASSWORD")
-
-# Проверка обязательных переменных
-missing_vars = []
-if not BASE_URL:
-    missing_vars.append("OPENEDU_BASE_URL")
-if not USERNAME or not PASSWORD:
-    missing_vars.append("OPENEDU_USERNAME/OPENEDU_PASSWORD")
-if missing_vars:
-    raise ValueError(f"Не заданы обязательные переменные окружения: {', '.join(missing_vars)}")
-
-# -----------------------------
-# Вспомогательные функции
+# Определения типов отчетов
 # -----------------------------
 
-def log_request_details(request: requests.PreparedRequest):
-    """Логирование деталей запроса для отладки"""
-    logger.debug(f"URL: {request.url}")
-    logger.debug(f"Method: {request.method}")
-    logger.debug(f"Headers: {json.dumps(dict(request.headers), indent=2)}")
-    if request.body:
-        body_content = request.body.decode() if isinstance(request.body, bytes) else request.body
-        logger.debug(f"Body: {body_content[:500]}{'...' if len(body_content) > 500 else ''}")
+REPORT_DEFINITIONS: Dict[str, ReportDefinition] = {
+    "get_students_profile": ReportDefinition(
+        key="get_students_profile",
+        trigger_endpoints=("get_students_features/csv", "get_students_profile"),
+        task_types=(
+            "get_students_features",
+            "get_students_profile",
+            "student_profile_info",
+            "get_students_features/csv",
+        ),
+        download_types=(
+            "student_profile_info",
+            "students_features",
+            "students_features_csv",
+        ),
+    ),
+    "get_students_who_may_enroll": ReportDefinition(
+        key="get_students_who_may_enroll",
+        trigger_endpoints=("get_students_who_may_enroll",),
+        task_types=("get_students_who_may_enroll", "may_enroll_info"),
+        download_types=("may_enroll_info",),
+    ),
+    "get_student_anonymized_ids": ReportDefinition(
+        key="get_student_anonymized_ids",
+        trigger_endpoints=("get_anon_ids", "get_student_anonymized_ids"),
+        task_types=(
+            "get_anon_ids",
+            "get_student_anonymized_ids",
+            "anonymized_ids",
+            "anonimized_ids",
+            "anon_ids",
+        ),
+        download_types=("anonymized_ids", "anonimized_ids", "anon_ids"),
+    ),
+    "grade_report": ReportDefinition(
+        key="grade_report",
+        trigger_endpoints=("calculate_grades_csv",),
+        task_types=("calculate_grades_csv", "graded", "grade_report"),
+        download_types=("grade_report",),
+    ),
+    "problem_grade_report": ReportDefinition(
+        key="problem_grade_report",
+        trigger_endpoints=("problem_grade_report", "generate_problem_grade_report"),
+        task_types=("problem_grade_report", "problem_grade"),
+        download_types=("problem_grade_report",),
+    ),
+    "ora_data_report": ReportDefinition(
+        key="ora_data_report",
+        trigger_endpoints=("generate_ora2_data_report", "generate_ora_data_report"),
+        task_types=("ora2_data", "ora_data_report"),
+        download_types=("ORA_data", "ora2_data"),
+    ),
+    "ora_summary_report": ReportDefinition(
+        key="ora_summary_report",
+        trigger_endpoints=(
+            "generate_ora2_summary_report",
+            "generate_ora2_status_report",
+        ),
+        task_types=("ora2_summary", "ora2_status", "ora_summary_report"),
+        download_types=("ORA_summary", "ora2_summary", "ORA_status", "ora2_status"),
+    ),
+    # "get_problem_responses": ReportDefinition(
+    #     key="get_problem_responses",
+    #     trigger_endpoints=("get_problem_responses", "calculate_problem_responses_csv"),
+    #     task_types=(
+    #         "get_problem_responses",
+    #         "calculate_problem_responses_csv",
+    #         "problem_responses",
+    #         "student_state_from",
+    #     ),
+    #     download_types=("student_state_from", "student_state_from_block"),
+    #     requires_additional_info=True,  # TODO: реализовать выбор block_id.
+    # ),
+    "proctored_exam_results": ReportDefinition(
+        key="proctored_exam_results",
+        trigger_endpoints=("get_proctored_exam_results",),
+        task_types=("proctored_exam_results",),
+        download_types=("proctored_exam_results",),
+    ),
+    # "onboarding_exam_results": ReportDefinition(
+    #     key="onboarding_exam_results",
+    #     trigger_endpoints=("generate_onboarding_exam_results",),
+    #     task_types=("onboarding_exam_results",),
+    #     download_types=("onboarding_exam_results",),
+    # ),
+}
 
-def log_response_details(response: requests.Response):
-    """Логирование деталей ответа для отладки"""
-    logger.debug(f"Status Code: {response.status_code}")
-    logger.debug(f"Response Headers: {json.dumps(dict(response.headers), indent=2)}")
-    logger.debug(f"Response Text: {response.text[:500]}{'...' if len(response.text) > 500 else ''}")
 
-def sanitize_course_id(course_id: str) -> str:
-    """Очищает ID курса от пробелов и некорректных символов"""
-    if not course_id:
-        return course_id
-    
-    # Удаляем все пробелы и лишние символы
-    cleaned = ''.join(course_id.split())
-    
-    # Исправляем формат
-    cleaned = cleaned.replace("::", ":").replace("coursev1", "course-v1")
-    
-    # URL encode для безопасности
-    cleaned = urllib.parse.quote(cleaned, safe=':/+')
-    
-    return cleaned
+DEFAULT_REPORT_KEYS: List[str] = list(REPORT_DEFINITIONS.keys())
 
-def create_session_with_login() -> requests.Session:
-    """
-    Создает сессию с аутентификацией через /login_ajax как в connect.py
-    ИСПРАВЛЕНО: теперь использует email, а не username для аутентификации
-    """
-    logger.info("Создание сессии с аутентификацией через /login_ajax")
-    
-    # Создаем новую сессию
-    session = requests.Session()
-    
-    # Устанавливаем базовые заголовки, имитирующие браузер
-    session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-        "Accept-Language": "ru-RU,ru;q=0.8,en-US;q=0.5,en;q=0.3",
-        "Accept-Encoding": "gzip, deflate, br",
-        "Connection": "keep-alive",
-        "Upgrade-Insecure-Requests": "1",
-        "Sec-Fetch-Dest": "document",
-        "Sec-Fetch-Mode": "navigate",
-        "Sec-Fetch-Site": "same-origin",
-        "Sec-Fetch-User": "?1",
-        "Cache-Control": "max-age=0",
-    })
-    
-    try:
-        # Шаг 1: Получаем главную страницу для установки начальных cookies
-        logger.debug("Получение главной страницы для установки cookies")
-        homepage_response = session.get(BASE_URL, timeout=30)
-        
-        # Извлекаем CSRF-токен из cookies
-        csrftoken = session.cookies.get('csrftoken')
-        if not csrftoken:
-            logger.warning("CSRF-токен не найден в cookies после загрузки главной страницы")
-            # Попытка получить CSRF через API
-            csrf_url = f"{BASE_URL}/csrf/api/v1/token"
-            csrf_response = session.get(csrf_url, headers={
-                "X-Requested-With": "XMLHttpRequest",
-                "Referer": BASE_URL + "/"
-            }, timeout=30)
-            
-            if csrf_response.status_code == 200:
-                csrf_data = csrf_response.json()
-                csrftoken = csrf_data.get("csrf_token") or csrf_data.get("csrfToken")
-                if csrftoken:
-                    session.cookies.set('csrftoken', csrftoken, domain='courses.openedu.urfu.ru', path='/')
-                    logger.info(f"✅ CSRF-токен получен через API: {csrftoken[:10]}...")
-                else:
-                    raise Exception("CSRF-токен не найден в ответе API")
-            else:
-                raise Exception(f"Ошибка получения CSRF через API. Статус: {csrf_response.status_code}")
-        
-        logger.info(f"✅ CSRF-токен получен: {csrftoken[:10]}...")
-        
-        # Шаг 2: Отправляем данные для входа как в connect.py
-        logger.debug("Отправка данных для аутентификации через /login_ajax")
-        login_post_url = f"{BASE_URL}/login_ajax"
-        
-        # КРИТИЧЕСКИЙ ИСПРАВЛЕНИЕ: используем email вместо username
-        # В OpenEdX с Keycloak требуется email для аутентификации
-        email = USERNAME
-        if '@' not in USERNAME:
-            # Если в USERNAME нет @, добавляем домен
-            email = f"{USERNAME}@urfu.online"
-            logger.info(f"ℹ️ Используем email для аутентификации: {email}")
-        
-        # Подготовка данных для входа
-        login_data = {
-            "email": email,  # ИСПРАВЛЕНО: используем email вместо username
-            "password": PASSWORD,
-            "remember": False
-        }
-        
-        # Заголовки для запроса входа (как в connect.py)
-        login_headers = {
-            "Referer": f"{BASE_URL}/login",
-            "X-CSRFToken": csrftoken,
-            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            "X-Requested-With": "XMLHttpRequest",
-            "Origin": BASE_URL
-        }
-        
-        login_response = session.post(
-            login_post_url,
-            data=login_data,
-            headers=login_headers,
-            timeout=30
-        )
-        
-        logger.debug(f"Статус ответа входа: {login_response.status_code}")
-        logger.debug(f"Тело ответа входа: {login_response.text[:500]}")
-        
-        if login_response.status_code not in [200, 201]:
-            error_msg = login_response.text
-            try:
-                error_json = login_response.json()
-                error_msg = error_json.get("value", error_json.get("error", login_response.text))
-            except:
-                pass
-            logger.error(f"❌ Ошибка входа. Статус: {login_response.status_code}, Ошибка: {error_msg}")
-            # Дополнительная отладка для ошибки "Unknown user email or username"
-            if "Unknown user email or username" in error_msg:
-                logger.error("❗ В OpenEdX с Keycloak требуется использовать email-адрес для входа")
-                logger.error(f"❗ Попробуйте использовать email вместо username: {USERNAME}@urfu.online")
-            raise Exception(f"Не удалось выполнить вход: {error_msg}")
-        
-        try:
-            login_result = login_response.json()
-            if not login_result.get("success", False):
-                error_value = login_result.get("value", "Неизвестная ошибка аутентификации")
-                logger.error(f"❌ Ошибка входа: {error_value}")
-                # Дополнительная проверка для ошибки с email
-                if "неверный адрес электронной почты" in error_value.lower():
-                    logger.error("❗ Требуется использовать email-адрес вместо имени пользователя")
-                    logger.error(f"❗ Используйте: {USERNAME}@urfu.online")
-                raise Exception(f"Ошибка входа: {error_value}")
-        except json.JSONDecodeError:
-            logger.warning("⚠️ Не удалось распарсить ответ о входе как JSON, но статус 200")
-        
-        logger.info("✅ Успешный вход в систему")
-        
-        # Проверяем наличие критически важных cookie
-        required_cookies = ['edx-jwt-cookie-header-payload', 'edx-jwt-cookie-signature', 'sessionid', 'csrftoken']
-        missing_cookies = [cookie for cookie in required_cookies if cookie not in session.cookies]
-        
-        if missing_cookies:
-            logger.warning("⚠️ Отсутствуют критически важные cookie для instructor API:")
-            for cookie in missing_cookies:
-                logger.warning(f"  - {cookie}")
-        else:
-            logger.info("✅ Все необходимые cookie получены")
-        
-        # Шаг 3: Обновляем заголовки для API запросов (как в connect.py)
-        session.headers.update({
-            "Accept": "application/json, text/javascript, */*; q=0.01",
-            "X-Requested-With": "XMLHttpRequest",
-            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",  # ИСПРАВЛЕНО: правильный Content-Type
-            "USE-JWT-COOKIE": "true",  # Критически важный заголовок для JWT cookie авторизации
-            "Origin": BASE_URL,
-            "X-CSRFToken": csrftoken
-        })
-        
-        # Удаляем Authorization заголовок, так как используем cookie авторизацию
-        if "Authorization" in session.headers:
-            del session.headers["Authorization"]
-            logger.debug("🗑️ Удален заголовок Authorization (используется cookie-авторизация)")
-        
-        logger.info("✅ Сессия с аутентификацией успешно создана")
-        return session
-        
-    except Exception as e:
-        logger.error(f"❌ Ошибка создания сессии с аутентификацией: {str(e)}", exc_info=True)
-        raise
 
-def get_user_info(session: requests.Session) -> Dict[str, Any]:
-    """
-    Получает информацию о пользователе из API
-    """
-    try:
-        # Попытка 1: Стандартный endpoint
-        user_url = f"{BASE_URL}/api/user/v1/me"
-        response = session.get(user_url, timeout=30)
-        
-        if response.status_code == 200:
-            try:
-                user_info = response.json()
-                logger.info(f"✅ Информация о пользователе получена: {user_info.get('username')}")
-                logger.info(f"Права пользователя: staff={user_info.get('is_staff', False)}, superuser={user_info.get('is_superuser', False)}")
-                return user_info
-            except json.JSONDecodeError:
-                logger.warning("⚠️ Не удалось распарсить ответ о пользователе")
-        
-        # Попытка 2: Страница профиля
-        profile_url = f"{BASE_URL}/u/{USERNAME}"
-        profile_response = session.get(profile_url, timeout=30)
-        if profile_response.status_code == 200:
-            logger.info("✅ Пользователь имеет доступ к странице профиля, вероятно имеет права staff")
-            return {"username": USERNAME, "is_staff": True, "is_superuser": False}
-        
-        # Попытка 3: Админка
-        admin_url = f"{BASE_URL}/admin/"
-        admin_response = session.get(admin_url, timeout=30)
-        if admin_response.status_code == 200:
-            logger.info("✅ Пользователь имеет доступ к админке - права подтверждены")
-            return {"username": USERNAME, "is_staff": True, "is_superuser": True}
-        
-        logger.warning("⚠️ Не удалось определить права пользователя, предполагаем базовые права")
-        return {"username": USERNAME, "is_staff": False, "is_superuser": False}
-        
-    except Exception as e:
-        logger.error(f"❌ Ошибка получения информации о пользователе: {str(e)}", exc_info=True)
-        return {"username": USERNAME, "is_staff": False, "is_superuser": False}
+def resolve_report_definitions(keys: Sequence[str]) -> List[ReportDefinition]:
+    """Возвращает список определений по ключам."""
+    if not keys or (len(keys) == 1 and keys[0] == "all"):
+        return [REPORT_DEFINITIONS[key] for key in DEFAULT_REPORT_KEYS]
+    definitions: List[ReportDefinition] = []
+    for key in keys:
+        if key not in REPORT_DEFINITIONS:
+            raise KeyError(f"Unknown report key: {key}")
+        definitions.append(REPORT_DEFINITIONS[key])
+    return definitions
 
-def get_all_courses(session: requests.Session) -> List[Dict[str, Any]]:
-    """
-    Получает список всех курсов
-    """
-    logger.info("📚 Получение списка всех курсов")
-    
-    try:
-        courses = []
-        page = 1
-        has_more = True
-        
-        while has_more:
-            url = f"{BASE_URL}/api/courses/v1/courses/"
-            params = {
-                "page": page,
-                "page_size": 100
-            }
-            
-            logger.debug(f"Запрос курсов, страница {page}")
-            response = session.get(url, params=params, timeout=30)
-            
-            if response.status_code == 200:
-                try:
-                    data = response.json()
-                    results = data.get("results", [])
-                    if not results:
-                        break
-                    
-                    courses.extend(results)
-                    logger.info(f"✅ Добавлено {len(results)} курсов. Всего: {len(courses)}")
-                    
-                    # Проверяем, есть ли следующая страница
-                    next_page = data.get("next")
-                    if not next_page or page >= 10:  # Максимум 10 страниц
-                        has_more = False
-                    else:
-                        page += 1
-                except json.JSONDecodeError:
-                    logger.error("❌ Не удалось распарсить ответ с курсами")
-                    break
-            else:
-                logger.warning(f"⚠️ Не удалось получить курсы. Статус: {response.status_code}")
-                break
-        
-        logger.info(f"✅ Итоговое количество курсов для обработки: {len(courses)}")
-        return courses
-    
-    except Exception as e:
-        logger.error(f"❌ Критическая ошибка при получении списка курсов: {str(e)}", exc_info=True)
-        return []
-
-def generate_grade_report(session: requests.Session, course_id: str, course_name: str = "") -> Dict[str, Any]:
-    """
-    Генерирует отчет об оценках для указанного курса
-    """
-    # Очищаем ID курса
-    clean_course_id = sanitize_course_id(course_id)
-    logger.info(f"📊 Генерация отчёта об оценках для курса: {course_name} ({clean_course_id})")
-    
-    try:
-        # Убеждаемся, что у нас есть свежий CSRF-токен
-        csrftoken = session.cookies.get('csrftoken')
-        if not csrftoken:
-            logger.warning("⚠️ CSRF-токен отсутствует в сессии, выполняем повторный GET запрос")
-            session.get(BASE_URL, timeout=30)
-            csrftoken = session.cookies.get('csrftoken')
-        
-        if not csrftoken:
-            raise Exception("❌ CSRF-токен недоступен даже после обновления сессии")
-        
-        # URL для генерации отчета
-        url = f"{BASE_URL}/courses/{clean_course_id}/instructor/api/calculate_grades_csv"
-        
-        # Заголовки для запроса (как в connect.py)
-        headers = {
-            "X-CSRFToken": csrftoken,
-            "Referer": f"{BASE_URL}/courses/{clean_course_id}/instructor",
-            "X-Requested-With": "XMLHttpRequest",
-            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",  # ИСПРАВЛЕНО
-            "USE-JWT-COOKIE": "true",
-            "Origin": BASE_URL
-        }
-        
-        logger.debug(f"📤 Отправка запроса на генерацию отчета для курса {clean_course_id}")
-        logger.debug(f"🔗 URL: {url}")
-        
-        # Выполняем POST запрос для генерации отчета
-        response = session.post(url, headers=headers, data={}, timeout=300)
-        
-        # Логируем детали для отладки
-        log_request_details(response.request)
-        log_response_details(response)
-        
-        # Проверяем статус ответа
-        if response.status_code != 200:
-            logger.error(f"❌ Ошибка при генерации отчёта для {clean_course_id}. Статус: {response.status_code}")
-            if response.status_code == 403:
-                logger.error("🔍 Детальная диагностика ошибки 403 Forbidden:")
-                logger.error(f"- URL запроса: {response.request.url}")
-                logger.error(f"- Заголовки запроса: {dict(response.request.headers)}")
-                logger.error(f"- Cookies сессии: {list(session.cookies.keys())}")
-                logger.error(f"- Наличие необходимых cookie:")
-                logger.error(f"  * csrftoken: {'csrftoken' in session.cookies}")
-                logger.error(f"  * edx-jwt-cookie-header-payload: {'edx-jwt-cookie-header-payload' in session.cookies}")
-                logger.error(f"  * edx-jwt-cookie-signature: {'edx-jwt-cookie-signature' in session.cookies}")
-                logger.error(f"  * sessionid: {'sessionid' in session.cookies}")
-                
-                # Проверяем права пользователя
-                user_info = get_user_info(session)
-                logger.error(f"- Права пользователя: staff={user_info.get('is_staff', False)}, superuser={user_info.get('is_superuser', False)}")
-                
-                logger.error("ℹ️  Для работы с instructor API необходимы права инструктора или администратора курса")
-            
-            response.raise_for_status()
-        
-        try:
-            result = response.json()
-            task_status = result.get("task_status", "unknown")
-            task_id = result.get("task_id", "unknown")
-            logger.info(f"✅ Успешная генерация отчёта для {clean_course_id}. Статус задачи: {task_status}, ID задачи: {task_id}")
-            return result
-        except json.JSONDecodeError:
-            logger.warning("⚠️ Ответ не является JSON, но запрос был успешным")
-            return {"status": "success", "message": "Отчет успешно поставлен в очередь на генерацию"}
-    
-    except RequestException as e:
-        if e.response is not None:
-            status_code = e.response.status_code
-            error_text = e.response.text[:500]
-            logger.error(f"❌ Ошибка при генерации отчёта для {clean_course_id}. "
-                         f"Статус: {status_code}, Тело ответа: {error_text}")
-        else:
-            logger.error(f"❌ Сетевая ошибка при генерации отчёта для {clean_course_id}: {str(e)}")
-        
-        raise
-    
-    except Exception as e:
-        logger.error(f"❌ Неожиданная ошибка при генерации отчёта для {clean_course_id}: {str(e)}", exc_info=True)
-        raise
 
 def retry_operation(operation, max_retries=2, delay=5):
     """
-    Повторяет операцию при возникновении ошибок
+    Повторяет выполнение операции при возникновении ошибок с экспоненциальной задержкой.
+    
+    Выполняет указанную операцию до max_retries раз в случае возникновения исключений.
+    Между попытками делает паузу, которая увеличивается в 2 раза после каждой неудачной попытки.
+    
+    Args:
+        operation (callable): Функция или callable объект, который нужно выполнить.
+        max_retries (int, optional): Максимальное количество попыток выполнения. По умолчанию 2.
+        delay (int, optional): Начальная задержка между попытками в секундах. По умолчанию 5.
+        
+    Returns:
+        Any: Результат выполнения операции, если она завершилась успешно.
+        
+    Raises:
+        Exception: Исключение, возникшее при последней неудачной попытке выполнения операции.
+        
+    Example:
+        >>> def risky_operation():
+        ...     # Какая-то операция, которая может завершиться ошибкой
+        ...     pass
+        >>>
+        >>> result = retry_operation(risky_operation, max_retries=3, delay=2)
     """
     for attempt in range(max_retries):
         try:
@@ -430,24 +170,107 @@ def retry_operation(operation, max_retries=2, delay=5):
                 logger.error("❌ Все попытки исчерпаны")
                 raise
 
+
+def parse_arguments() -> Tuple[List[ReportDefinition], bool]:
+   """Парсит аргументы командной строки и возвращает список определений отчетов для генерации и флаг сброса кэша.
+   
+   Returns:
+       Tuple[List[ReportDefinition], bool]: Кортеж из списка определений отчетов и флага сброса кэша.
+   """
+   parser = argparse.ArgumentParser(
+       description="Скрипт для генерации отчетов через OpenEdX Instructor API",
+       formatter_class=argparse.RawDescriptionHelpFormatter,
+       epilog="""
+   Примеры использования:
+     python main.py                                    # Генерация всех отчетов (по умолчанию)
+     python main.py --reports all                      # Генерация всех отчетов
+     python main.py --reports grade_report             # Генерация только отчета по оценкам
+     python main.py --reports grade_report,problem_grade_report  # Генерация нескольких отчетов
+     python main.py --reports get_students_profile,get_student_anonymized_ids  # Генерация нескольких отчетов
+     python main.py --reset-cache                      # Сброс кэша рабочих endpoint'ов
+     python main.py --reports all --reset-cache        # Генерация всех отчетов с предварительным сбросом кэша
+       """
+   )
+   
+   parser.add_argument(
+       '--reports',
+       type=str,
+       default='all',
+       help='Список отчетов для генерации, разделенных запятыми. По умолчанию: all (все отчеты). '
+            'Доступные отчеты: ' + ', '.join(DEFAULT_REPORT_KEYS) + '.'
+   )
+   
+   parser.add_argument(
+       '--reset-cache',
+       action='store_true',
+       help='Сбросить кэш рабочих endpoint\'ов перед запуском'
+   )
+   
+   args = parser.parse_args()
+   
+   # Парсим список отчетов
+   if args.reports.lower() == 'all':
+       report_keys = 'all'
+   else:
+       report_keys = [key.strip() for key in args.reports.split(',') if key.strip()]
+   
+   # Получаем определения отчетов
+   try:
+       report_definitions = resolve_report_definitions(report_keys if report_keys != 'all' else ['all'])
+       return report_definitions, args.reset_cache
+   except KeyError as e:
+       logger.error(f"❌ Неизвестный тип отчета: {e}")
+       logger.info("Доступные типы отчетов: " + ", ".join(DEFAULT_REPORT_KEYS))
+       raise SystemExit(1)
+
+
 def main():
     """
-    Основная функция скрипта
+    Основная функция скрипта генерации отчетов об оценках.
+    
+    Выполняет следующие шаги:
+    1. Настраивает логирование и загружает переменные окружения
+    2. Создает аутентифицированную сессию через /login_ajax
+    3. Получает информацию о пользователе и проверяет права доступа
+    4. Получает список всех курсов
+    5. Генерирует отчеты об оценках для каждого курса с повторными попытками при ошибках
+    6. Выводит итоговую статистику
+    
+    Args:
+        None
+        
+    Returns:
+        int: Код завершения программы:
+            - 0: Успешное завершение (все отчеты сгенерированы или большинство успешно)
+            - 1: Критическая ошибка (не удалось сгенерировать ни один отчет)
+            
+    Example:
+        >>> exit_code = main()
+        >>> sys.exit(exit_code)
     """
+    # Устанавливаем контекст для логирования
+    set_log_context("script", "main")
+    set_log_context("operation", "generate_reports")
+    
     try:
         logger.info("=" * 70)
         logger.info("🚀 ЗАПУСК СКРИПТА ГЕНЕРАЦИИ ОТЧЕТОВ ОБ ОЦЕНКАХ")
         logger.info("=" * 70)
-        logger.info(f"🌐 Базовый URL: {BASE_URL}")
-        logger.info(f"👤 Пользователь: {USERNAME}")
-        logger.info(f"📧 Для аутентификации будет использован email: {USERNAME}@urfu.online")
+        logger.info(f"🌐 Базовый URL: {settings.OPENEDU_ROOT_URL}")
+        logger.info(f"👤 Пользователь: {settings.OPENEDU_USERNAME}")
+        # Используем email из переменной окружения OPENEDU_EMAIL, если она определена
+        email = os.environ.get("OPENEDU_EMAIL", settings.OPENEDU_EMAIL)
+        logger.info(f"📧 Для аутентификации будет использован email: {email}")
+        
+        # Создаем клиент API
+        api_client = OpenEdxApiClient()
         
         # Шаг 1: Аутентификация через /login_ajax
         logger.info("\n" + "-" * 70)
         logger.info("🔐 Шаг 1: Аутентификация через /login_ajax")
         logger.info("-" * 70)
         
-        session = create_session_with_login()
+        api_client.authenticate()
         logger.info("✅ Сессия успешно создана")
         
         # Шаг 2: Получение информации о пользователе
@@ -455,7 +278,7 @@ def main():
         logger.info("👤 Шаг 2: Получение информации о пользователе")
         logger.info("-" * 70)
         
-        user_info = get_user_info(session)
+        user_info = api_client.get_user_info()
         username = user_info.get("username", "unknown")
         is_staff = user_info.get("is_staff", False)
         is_superuser = user_info.get("is_superuser", False)
@@ -472,7 +295,7 @@ def main():
         logger.info("📚 Шаг 3: Получение списка курсов")
         logger.info("-" * 70)
         
-        courses = get_all_courses(session)
+        courses = api_client.get_courses_list()
         
         if not courses:
             logger.error("❌ КРИТИЧЕСКАЯ ОШИБКА: Не найдено ни одного курса для обработки")
@@ -480,13 +303,46 @@ def main():
         
         logger.info(f"✅ Найдено курсов для обработки: {len(courses)}")
         
-        # Шаг 4: Генерация отчетов для каждого курса
+        # Шаг 4: Получение списка отчетов для генерации
         logger.info("\n" + "-" * 70)
-        logger.info("📊 Шаг 4: Генерация отчетов для каждого курса")
+        logger.info("📋 Шаг 4: Получение списка отчетов для генерации")
         logger.info("-" * 70)
         
-        success_count = 0
-        failure_count = 0
+        try:
+            report_definitions, reset_cache = parse_arguments()
+            report_keys = [rd.key for rd in report_definitions]
+            logger.info(f"✅ Будет сгенерировано отчетов: {len(report_definitions)}")
+            logger.info(f"📊 Типы отчетов: {', '.join(report_keys)}")
+            
+            # Если запрошен сброс кэша, очищаем его
+            if reset_cache:
+                logger.info("🔄 Запрошен сброс кэша рабочих endpoint'ов")
+                api_client.working_endpoints_cache = {}
+                # Удаляем файл кэша, если он существует
+                if os.path.exists(api_client.working_endpoints_cache_file):
+                    try:
+                        os.remove(api_client.working_endpoints_cache_file)
+                        logger.info(f"✅ Файл кэша {api_client.working_endpoints_cache_file} удален")
+                    except Exception as e:
+                        logger.warning(f"⚠️  Не удалось удалить файл кэша: {e}")
+        except SystemExit:
+            # parse_arguments уже вывела сообщение об ошибке
+            return 1
+        
+        # Шаг 5: Генерация отчетов для каждого курса
+        logger.info("\n" + "-" * 70)
+        logger.info("📊 Шаг 5: Генерация отчетов для каждого курса")
+        logger.info("-" * 70)
+        
+        # Статистика по отчетам
+        total_reports = 0
+        successful_reports = 0
+        failed_reports = 0
+        skipped_reports = 0
+        
+        # Словарь для отслеживания доступных и недоступных типов отчетов
+        available_report_types = set()
+        unavailable_report_types = set()
         
         for i, course in enumerate(courses, 1):
             course_id = course.get("id")
@@ -498,36 +354,65 @@ def main():
             
             logger.info(f"\n📖 Курс {i}/{len(courses)}: {course_name} ({course_id})")
             
-            try:
-                # Генерация отчета
-                result = retry_operation(
-                    lambda cid=course_id, cname=course_name: generate_grade_report(session, cid, cname),
-                    max_retries=2,
-                    delay=5
-                )
-                success_count += 1
-                logger.info(f"✅ Отчет успешно сгенерирован для курса: {course_name}")
+            # Генерация всех запрошенных отчетов для курса
+            for j, report_definition in enumerate(report_definitions, 1):
+                total_reports += 1
+                logger.info(f"  📄 Отчет {j}/{len(report_definitions)}: {report_definition.key}")
                 
-                # Пауза между запросами
-                if i < len(courses):
-                    time.sleep(2)
+                try:
+                    # Генерация отчета с повторными попытками
+                    result = retry_operation(
+                        lambda rd=report_definition: api_client.generate_report(course_id, course_name, rd),
+                        max_retries=2,
+                        delay=5
+                    )
                     
-            except Exception as e:
-                failure_count += 1
-                logger.error(f"❌ Не удалось сгенерировать отчет для курса {course_name} ({course_id}): {str(e)}")
-                continue
+                    # Обновляем статистику в зависимости от результата
+                    if result.get("status") == "skipped":
+                        skipped_reports += 1
+                        unavailable_report_types.add(report_definition.key)
+                        logger.info(f"    ⏭️  Отчет '{report_definition.key}' пропущен")
+                    elif result.get("status") == "failed":
+                        failed_reports += 1
+                        unavailable_report_types.add(report_definition.key)
+                        logger.info(f"    ❌ Отчет '{report_definition.key}' не удалось сгенерировать")
+                    else:
+                        successful_reports += 1
+                        available_report_types.add(report_definition.key)
+                        logger.info(f"    ✅ Отчет '{report_definition.key}' успешно сгенерирован")
+                        
+                except Exception as e:
+                    failed_reports += 1
+                    unavailable_report_types.add(report_definition.key)
+                    logger.error(f"    ❌ Не удалось сгенерировать отчет '{report_definition.key}' для курса {course_name} ({course_id}): {str(e)}")
+                    # Продолжаем генерацию других отчетов, не останавливаемся из-за ошибки
+            
+            # Пауза между курсами
+            if i < len(courses):
+                logger.info(f"    ⏱️  Пауза 2 секунды перед обработкой следующего курса...")
+                time.sleep(2)
         
         # Итоговая статистика
         logger.info("\n" + "=" * 70)
         logger.info("✅ ГЕНЕРАЦИЯ ОТЧЕТОВ ЗАВЕРШЕНА")
         logger.info("=" * 70)
-        logger.info(f"✅ Успешно обработано курсов: {success_count}")
-        logger.info(f"❌ Не удалось обработать курсов: {failure_count}")
         logger.info(f"📊 Всего курсов: {len(courses)}")
+        logger.info(f"📊 Всего отчетов: {total_reports}")
+        logger.info(f"✅ Успешно сгенерировано отчетов: {successful_reports}")
+        logger.info(f"⏭️  Пропущено отчетов: {skipped_reports}")
+        logger.info(f"❌ Не удалось сгенерировать отчетов: {failed_reports}")
+        
+        # Выводим информацию о доступных и недоступных типах отчетов
+        if available_report_types:
+            logger.info(f"🟢 Доступные типы отчетов: {', '.join(sorted(available_report_types))}")
+        if unavailable_report_types:
+            logger.info(f"🔴 Недоступные типы отчетов: {', '.join(sorted(unavailable_report_types))}")
+        
         logger.info("=" * 70)
         
         # Если все операции завершились неудачей, выходим с ошибкой
-        if failure_count == len(courses) and courses:
+        if failed_reports == total_reports and total_reports > 0:
+            logger.error("❌ КРИТИЧЕСКАЯ ОШИБКА: Не удалось сгенерировать ни один отчет")
             return 1
         
         return 0
@@ -537,7 +422,13 @@ def main():
         return 1
     
     finally:
+        # Закрываем клиент API (сохраняем кэш)
+        if 'api_client' in locals():
+            api_client.close()
         logger.info("🛑 Скрипт завершил работу")
+        # Очищаем контекст после завершения операции
+        clear_log_context()
+
 
 if __name__ == "__main__":
     # Запускаем скрипт и выходим с соответствующим кодом

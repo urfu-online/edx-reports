@@ -2,9 +2,24 @@ import unittest
 from unittest.mock import patch, Mock
 import requests
 import pandas as pd
-from course_reports import get_all_courses, BASE_URL, extract_course_short_id, extract_course_run, parse_filename, scan_grade_reports
+from course_reports import get_all_courses, extract_course_short_id, extract_course_run, parse_filename, scan_grade_reports
 import logging
 import os
+
+# Импорт модуля конфигурации
+from config.settings import settings
+from config.logging_config import setup_logging, get_logger
+
+# Настройка логирования для тестов
+setup_logging()
+logger = get_logger(__name__)
+
+# Отключаем логирование во время тестов
+setup_logging()
+logging.disable(logging.CRITICAL)
+
+# Получаем BASE_URL из конфигурации
+BASE_URL = settings.OPENEDU_ROOT_URL
 
 # Отключаем логирование во время тестов
 logging.disable(logging.CRITICAL)
