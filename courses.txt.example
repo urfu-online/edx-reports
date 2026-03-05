@@ -1,0 +1,7 @@
+# Список course_id для генерации отчетов
+# Каждая строка содержит один course_id
+# Строки начинающиеся с # игнорируются (комментарии)
+
+course-v1:UrFU+PYTHON+2025_fall
+course-v1:UrFU+MATH+2025_fall
+course-v1:UrFU+PHYSICS+2025_spring

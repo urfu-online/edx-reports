@@ -171,11 +171,11 @@ def retry_operation(operation, max_retries=2, delay=5):
                 raise
 
 
-def parse_arguments() -> Tuple[List[ReportDefinition], bool]:
-   """Парсит аргументы командной строки и возвращает список определений отчетов для генерации и флаг сброса кэша.
-   
+def parse_arguments() -> Tuple[List[ReportDefinition], bool, str]:
+   """Парсит аргументы командной строки и возвращает список определений отчетов для генерации, флаг сброса кэша и путь к файлу курсов.
+
    Returns:
-       Tuple[List[ReportDefinition], bool]: Кортеж из списка определений отчетов и флага сброса кэша.
+       Tuple[List[ReportDefinition], bool, str]: Кортеж из списка определений отчетов, флага сброса кэша и пути к файлу курсов.
    """
    parser = argparse.ArgumentParser(
        description="Скрипт для генерации отчетов через OpenEdX Instructor API",
@@ -189,9 +189,10 @@ def parse_arguments() -> Tuple[List[ReportDefinition], bool]:
      python main.py --reports get_students_profile,get_student_anonymized_ids  # Генерация нескольких отчетов
      python main.py --reset-cache                      # Сброс кэша рабочих endpoint'ов
      python main.py --reports all --reset-cache        # Генерация всех отчетов с предварительным сбросом кэша
+     python main.py --courses-file courses.txt         # Генерация отчетов по списку курсов из файла
        """
    )
-   
+
    parser.add_argument(
        '--reports',
        type=str,
@@ -199,25 +200,32 @@ def parse_arguments() -> Tuple[List[ReportDefinition], bool]:
        help='Список отчетов для генерации, разделенных запятыми. По умолчанию: all (все отчеты). '
             'Доступные отчеты: ' + ', '.join(DEFAULT_REPORT_KEYS) + '.'
    )
-   
+
    parser.add_argument(
        '--reset-cache',
        action='store_true',
        help='Сбросить кэш рабочих endpoint\'ов перед запуском'
    )
-   
+
+   parser.add_argument(
+       '--courses-file',
+       type=str,
+       default=None,
+       help='Путь к файлу со списком course_id (по одному в строке). Если указан, курсы не запрашиваются через API.'
+   )
+
    args = parser.parse_args()
-   
+
    # Парсим список отчетов
    if args.reports.lower() == 'all':
        report_keys = 'all'
    else:
        report_keys = [key.strip() for key in args.reports.split(',') if key.strip()]
-   
+
    # Получаем определения отчетов
    try:
        report_definitions = resolve_report_definitions(report_keys if report_keys != 'all' else ['all'])
-       return report_definitions, args.reset_cache
+       return report_definitions, args.reset_cache, args.courses_file
    except KeyError as e:
        logger.error(f"❌ Неизвестный тип отчета: {e}")
        logger.info("Доступные типы отчетов: " + ", ".join(DEFAULT_REPORT_KEYS))
@@ -227,23 +235,24 @@ def parse_arguments() -> Tuple[List[ReportDefinition], bool]:
 def main():
     """
     Основная функция скрипта генерации отчетов об оценках.
-    
+
     Выполняет следующие шаги:
     1. Настраивает логирование и загружает переменные окружения
-    2. Создает аутентифицированную сессию через /login_ajax
-    3. Получает информацию о пользователе и проверяет права доступа
-    4. Получает список всех курсов
-    5. Генерирует отчеты об оценках для каждого курса с повторными попытками при ошибках
-    6. Выводит итоговую статистику
-    
+    2. Парсит аргументы командной строки
+    3. Создает аутентифицированную сессию через /login_ajax
+    4. Получает информацию о пользователе и проверяет права доступа
+    5. Получает список курсов (из файла или через API)
+    6. Генерирует отчеты об оценках для каждого курса с повторными попытками при ошибках
+    7. Выводит итоговую статистику
+
     Args:
         None
-        
+
     Returns:
         int: Код завершения программы:
             - 0: Успешное завершение (все отчеты сгенерированы или большинство успешно)
             - 1: Критическая ошибка (не удалось сгенерировать ни один отчет)
-            
+
     Example:
         >>> exit_code = main()
         >>> sys.exit(exit_code)
@@ -251,8 +260,12 @@ def main():
     # Устанавливаем контекст для логирования
     set_log_context("script", "main")
     set_log_context("operation", "generate_reports")
-    
+
     try:
+        # Парсим аргументы командной строки в первую очередь
+        report_definitions, reset_cache, courses_file = parse_arguments()
+        report_keys = [rd.key for rd in report_definitions]
+
         logger.info("=" * 70)
         logger.info("🚀 ЗАПУСК СКРИПТА ГЕНЕРАЦИИ ОТЧЕТОВ ОБ ОЦЕНКАХ")
         logger.info("=" * 70)
@@ -261,73 +274,81 @@ def main():
         # Используем email из переменной окружения OPENEDU_EMAIL, если она определена
         email = os.environ.get("OPENEDU_EMAIL", settings.OPENEDU_EMAIL)
         logger.info(f"📧 Для аутентификации будет использован email: {email}")
-        
+        logger.info(f"📊 Типы отчетов: {', '.join(report_keys)}")
+        if courses_file:
+            logger.info(f"📁 Список курсов загружается из файла: {courses_file}")
+        else:
+            logger.info("📚 Список курсов будет получен через API")
+
         # Создаем клиент API
         api_client = OpenEdxApiClient()
-        
+
         # Шаг 1: Аутентификация через /login_ajax
         logger.info("\n" + "-" * 70)
         logger.info("🔐 Шаг 1: Аутентификация через /login_ajax")
         logger.info("-" * 70)
-        
+
         api_client.authenticate()
         logger.info("✅ Сессия успешно создана")
-        
+
         # Шаг 2: Получение информации о пользователе
         logger.info("\n" + "-" * 70)
         logger.info("👤 Шаг 2: Получение информации о пользователе")
         logger.info("-" * 70)
-        
+
         user_info = api_client.get_user_info()
         username = user_info.get("username", "unknown")
         is_staff = user_info.get("is_staff", False)
         is_superuser = user_info.get("is_superuser", False)
-        
+
         logger.info(f"✅ Аутентифицирован пользователь: {username}")
         logger.info(f"🔑 Права пользователя: staff={is_staff}, superuser={is_superuser}")
-        
+
         if not (is_staff or is_superuser):
             logger.warning("⚠️ ПРЕДУПРЕЖДЕНИЕ: Пользователь не имеет прав staff/superuser. Некоторые операции могут завершиться ошибкой.")
             logger.warning("ℹ️  Для генерации отчетов об оценках требуются права инструктора или администратора курса")
-        
-        # Шаг 3: Получение списка курсов
+
+        # Если запрошен сброс кэша, очищаем его
+        if reset_cache:
+            logger.info("🔄 Запрошен сброс кэша рабочих endpoint'ов")
+            api_client.working_endpoints_cache = {}
+            # Удаляем файл кэша, если он существует
+            if os.path.exists(api_client.working_endpoints_cache_file):
+                try:
+                    os.remove(api_client.working_endpoints_cache_file)
+                    logger.info(f"✅ Файл кэша {api_client.working_endpoints_cache_file} удален")
+                except Exception as e:
+                    logger.warning(f"⚠️  Не удалось удалить файл кэша: {e}")
+
+        # Шаг 3: Получение списка курсов (из файла или через API)
         logger.info("\n" + "-" * 70)
         logger.info("📚 Шаг 3: Получение списка курсов")
         logger.info("-" * 70)
-        
-        courses = api_client.get_courses_list()
-        
+
+        # Получаем список курсов (из файла или через API)
+        courses = []
+        if courses_file:
+            # Загрузка курсов из файла
+            logger.info(f"📁 Загрузка списка курсов из файла: {courses_file}")
+            try:
+                with open(courses_file, 'r', encoding='utf-8') as f:
+                    for line in f:
+                        course_id = line.strip()
+                        if course_id and not course_id.startswith('#'):
+                            courses.append({"id": course_id, "name": course_id})
+                logger.info(f"✅ Загружено {len(courses)} course_id из файла")
+            except Exception as e:
+                logger.error(f"❌ Ошибка чтения файла {courses_file}: {e}")
+                return 1
+        else:
+            # Получение курсов через API
+            courses = api_client.get_courses_list()
+
         if not courses:
             logger.error("❌ КРИТИЧЕСКАЯ ОШИБКА: Не найдено ни одного курса для обработки")
             return 1
-        
+
         logger.info(f"✅ Найдено курсов для обработки: {len(courses)}")
-        
-        # Шаг 4: Получение списка отчетов для генерации
-        logger.info("\n" + "-" * 70)
-        logger.info("📋 Шаг 4: Получение списка отчетов для генерации")
-        logger.info("-" * 70)
-        
-        try:
-            report_definitions, reset_cache = parse_arguments()
-            report_keys = [rd.key for rd in report_definitions]
-            logger.info(f"✅ Будет сгенерировано отчетов: {len(report_definitions)}")
-            logger.info(f"📊 Типы отчетов: {', '.join(report_keys)}")
-            
-            # Если запрошен сброс кэша, очищаем его
-            if reset_cache:
-                logger.info("🔄 Запрошен сброс кэша рабочих endpoint'ов")
-                api_client.working_endpoints_cache = {}
-                # Удаляем файл кэша, если он существует
-                if os.path.exists(api_client.working_endpoints_cache_file):
-                    try:
-                        os.remove(api_client.working_endpoints_cache_file)
-                        logger.info(f"✅ Файл кэша {api_client.working_endpoints_cache_file} удален")
-                    except Exception as e:
-                        logger.warning(f"⚠️  Не удалось удалить файл кэша: {e}")
-        except SystemExit:
-            # parse_arguments уже вывела сообщение об ошибке
-            return 1
         
         # Шаг 5: Генерация отчетов для каждого курса
         logger.info("\n" + "-" * 70)

@@ -357,50 +357,55 @@ class OpenEdxApiClient:
     def get_courses_list(self) -> List[Dict[str, Any]]:
         """
         Получает список всех курсов через API с постраничной навигацией.
-        
+
         Выполняет запросы к API курсов с постраничной навигацией, собирая все доступные курсы.
         Максимальное количество страниц ограничено 10 для предотвращения бесконечных циклов.
-        
+
         Returns:
             List[Dict[str, Any]]: Список словарей с информацией о курсах.
             Каждый словарь содержит информацию о курсе, включая:
                 - id (str): Уникальный идентификатор курса
                 - name (str): Название курса
                 - ... другие поля, возвращаемые API
-                
+
             В случае ошибки возвращает пустой список.
         """
         # Устанавливаем контекст для логирования
         set_log_context("operation", "get_courses_list")
         set_log_context("base_url", self.base_url)
-        
+
         logger.info("📚 Получение списка всех курсов")
-        
+
         try:
             courses = []
             page = 1
             has_more = True
-            
+
             while has_more:
                 url = f"{self.base_url}/api/courses/v1/courses/"
                 params = {
                     "page": page,
                     "page_size": 100
                 }
-                
+
                 logger.debug(f"Запрос курсов, страница {page}")
                 response = self.session.get(url, params=params, timeout=30)
-                
+
                 if response.status_code == 200:
                     try:
                         data = response.json()
                         results = data.get("results", [])
                         if not results:
                             break
-                        
+
+                        # Логируем поля первого курса для отладки
+                        if len(courses) == 0 and results:
+                            logger.info(f"🔍 Поля курса: {list(results[0].keys())}")
+                            logger.debug(f"📋 Первый курс: {results[0]}")
+
                         courses.extend(results)
                         logger.info(f"✅ Добавлено {len(results)} курсов. Всего: {len(courses)}")
-                        
+
                         # Проверяем, есть ли следующая страница
                         next_page = data.get("next")
                         if not next_page or page >= 10:  # Максимум 10 страниц
@@ -413,10 +418,10 @@ class OpenEdxApiClient:
                 else:
                     logger.warning(f"⚠️ Не удалось получить курсы. Статус: {response.status_code}")
                     break
-            
+
             logger.info(f"✅ Итоговое количество курсов для обработки: {len(courses)}")
             return courses
-        
+
         except Exception as e:
             logger.error(f"❌ Критическая ошибка при получении списка курсов: {str(e)}", exc_info=True)
             return []

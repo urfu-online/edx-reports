@@ -1,0 +1,32 @@
+# Список course_id для генерации отчетов
+# Сгенерировано автоматически из 71 имен файлов
+# Уникальных курсов: 28
+
+course-v1:UrFU+APPDATANALYS+2025_fall
+course-v1:UrFU+CPESOC.c.Hu-0128+2025_fall
+course-v1:UrFU+CYBERSECURITYEn+2025_fall
+course-v1:UrFU+CYBERSECURITYRu+2025_fall
+course-v1:UrFU+DIGTRANSF+2025_fall
+course-v1:UrFU+ENERGYSYSTEM+2025_fall
+course-v1:UrFU+FILOSOFBASE+2025_fall
+course-v1:UrFU+FSSCTECHPRSTPROG+2025_fall
+course-v1:UrFU+GEOINFECON+2025_fall
+course-v1:UrFU+HISTPOW+2025_fall
+course-v1:UrFU+HISTPOWEn+2025_fall
+course-v1:UrFU+IHA.b.Hu-0061+2025_fall
+course-v1:UrFU+ISGB.b.SS-0028+2025_fall
+course-v1:UrFU+ISGB.m.BM-0089+2025_fall
+course-v1:UrFU+ISPS.c.Et-0023+2025_fall
+course-v1:UrFU+LOCCOMDEVREG+2025_fall
+course-v1:UrFU+MLENERGY+2025_fall
+course-v1:UrFU+MLENERGYEN+2025_fall
+course-v1:UrFU+PUBLSPEAK+2025_fall
+course-v1:UrFU+PYTHON+2025_fall
+course-v1:UrFU+RESDIGSCISERV+2025_fall
+course-v1:UrFU+RESDIGSCISERV_EN+2025_fall
+course-v1:UrFU+SCIENCEPROJ+2025_fall
+course-v1:UrFU+SYSANALYSIS+2025_fall
+course-v1:UrFU+UralENIN.b.Ch-0010+2025_fall
+course-v1:UrFU+digitransedu+2025_fall
+course-v1:UrFU+managerial-economics+2025_fall
+course-v1:UrFU+urbandev+2025_fall
