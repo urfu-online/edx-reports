@@ -41,6 +41,74 @@ class ReportDefinition:
     requires_additional_info: bool = False
 
 
+# Определения типов отчётов
+REPORT_DEFINITIONS: Dict[str, ReportDefinition] = {
+    "get_students_profile": ReportDefinition(
+        key="get_students_profile",
+        trigger_endpoints=("get_students_features/csv", "get_students_profile"),
+        task_types=(
+            "get_students_features",
+            "get_students_profile",
+            "student_profile_info",
+            "get_students_features/csv",
+        ),
+        download_types=(
+            "student_profile_info",
+            "students_features",
+            "students_features_csv",
+        ),
+    ),
+    "get_students_who_may_enroll": ReportDefinition(
+        key="get_students_who_may_enroll",
+        trigger_endpoints=("get_students_who_may_enroll",),
+        task_types=("get_students_who_may_enroll", "may_enroll_info"),
+        download_types=("may_enroll_info",),
+    ),
+    "get_student_anonymized_ids": ReportDefinition(
+        key="get_student_anonymized_ids",
+        trigger_endpoints=("get_anon_ids", "get_student_anonymized_ids"),
+        task_types=(
+            "get_anon_ids",
+            "get_student_anonymized_ids",
+            "anonymized_ids",
+            "anonimized_ids",
+            "anon_ids",
+        ),
+        download_types=("anonymized_ids", "anonimized_ids", "anon_ids"),
+    ),
+    "grade_report": ReportDefinition(
+        key="grade_report",
+        trigger_endpoints=("calculate_grades_csv",),
+        task_types=("calculate_grades_csv", "graded", "grade_report"),
+        download_types=("grade_report",),
+    ),
+    "problem_grade_report": ReportDefinition(
+        key="problem_grade_report",
+        trigger_endpoints=("problem_grade_report", "generate_problem_grade_report"),
+        task_types=("problem_grade_report", "problem_grade"),
+        download_types=("problem_grade_report",),
+    ),
+    "ora_data_report": ReportDefinition(
+        key="ora_data_report",
+        trigger_endpoints=("generate_ora2_data_report", "generate_ora_data_report"),
+        task_types=("ora2_data", "ora_data_report"),
+        download_types=("ORA_data", "ora2_data"),
+    ),
+    "ora_summary_report": ReportDefinition(
+        key="ora_summary_report",
+        trigger_endpoints=(
+            "generate_ora2_summary_report",
+            "generate_ora2_status_report",
+        ),
+        task_types=("ora2_summary", "ora2_status", "ora_summary_report"),
+        download_types=("ORA_summary", "ora2_summary", "ORA_status", "ora2_status"),
+    ),
+}
+
+# Ключи отчётов по умолчанию
+DEFAULT_REPORT_KEYS: List[str] = list(REPORT_DEFINITIONS.keys())
+
+
 class OpenEdxApiClient:
     """Клиент для работы с OpenEdX API"""
 

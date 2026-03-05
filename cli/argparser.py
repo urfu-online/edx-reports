@@ -3,21 +3,10 @@
 """
 
 import argparse
-from typing import List, Tuple
+from typing import List
 from dataclasses import dataclass
 
-from api.client import ReportDefinition
-
-# Список ключей отчётов по умолчанию
-DEFAULT_REPORT_KEYS: List[str] = [
-    "get_students_profile",
-    "get_students_who_may_enroll",
-    "get_student_anonymized_ids",
-    "grade_report",
-    "problem_grade_report",
-    "ora_data_report",
-    "ora_summary_report",
-]
+from api.client import ReportDefinition, REPORT_DEFINITIONS, DEFAULT_REPORT_KEYS
 
 
 @dataclass
@@ -41,8 +30,6 @@ def resolve_report_definitions(keys: List[str]) -> List[ReportDefinition]:
     Raises:
         KeyError: Если указан неизвестный ключ отчёта.
     """
-    from api.client import REPORT_DEFINITIONS
-
     if not keys or (len(keys) == 1 and keys[0] == "all"):
         return [REPORT_DEFINITIONS[key] for key in DEFAULT_REPORT_KEYS]
 
