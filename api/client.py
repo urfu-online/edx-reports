@@ -22,6 +22,14 @@ logger = get_logger(__name__)
 # Импортируем дополнительные функции для контекстного логирования
 from config.logging_config import set_log_context, clear_log_context
 
+# Константы таймаутов (секунды)
+CONNECT_TIMEOUT = 10
+READ_TIMEOUT = 20
+DEFAULT_TIMEOUT = 30
+
+# TTL кэша endpoint'ов (24 часа)
+CACHE_TTL_SECONDS = 24 * 60 * 60
+
 
 @dataclass(frozen=True)
 class ReportDefinition:
@@ -35,15 +43,16 @@ class ReportDefinition:
 
 class OpenEdxApiClient:
     """Клиент для работы с OpenEdX API"""
-    
+
     def __init__(self):
         """Инициализация клиента API"""
         self.session = requests.Session()
+        self.session.timeout = DEFAULT_TIMEOUT
         self.base_url = settings.OPENEDU_ROOT_URL.rstrip("/")
         self.working_endpoints_cache: Dict[str, str] = {}
-        self.working_endpoints_cache_file = "working_endpoints_cache.json"
+        self.working_endpoints_cache_file = settings.CACHE_DIR / "working_endpoints_cache.json"
         self._load_working_endpoints_cache()
-        
+
         # Заголовки по умолчанию
         self.session.headers.update({
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
@@ -60,28 +69,48 @@ class OpenEdxApiClient:
         })
     
     def _load_working_endpoints_cache(self) -> None:
-        """Загружает кэш рабочих endpoint'ов из файла."""
+        """
+        Загружает кэш рабочих endpoint'ов из файла с проверкой TTL.
+
+        Если кэш устарел (старше CACHE_TTL_SECONDS), он автоматически сбрасывается.
+        """
         try:
             if os.path.exists(self.working_endpoints_cache_file):
                 with open(self.working_endpoints_cache_file, 'r', encoding='utf-8') as f:
-                    self.working_endpoints_cache = json.load(f)
-                logger.info(f"✅ Загружен кэш рабочих endpoint'ов из {self.working_endpoints_cache_file}")
+                    data = json.load(f)
+
+                # Проверяем TTL кэша
+                cached_at = data.get('_cached_at', 0)
+                if time.time() - cached_at > CACHE_TTL_SECONDS:
+                    logger.info("🔄 Кэш устарел (TTL истёк), сбрасываем")
+                    self.working_endpoints_cache = {}
+                else:
+                    self.working_endpoints_cache = data.get('endpoints', {})
+                    hours_left = (CACHE_TTL_SECONDS - (time.time() - cached_at)) / 3600
+                    logger.info(
+                        f"✅ Загружен кэш ({len(self.working_endpoints_cache)} endpoint'ов, "
+                        f"TTL: {hours_left:.1f} ч.)"
+                    )
                 logger.debug(f"Кэш endpoint'ов: {self.working_endpoints_cache}")
             else:
                 logger.info(f"ℹ️  Файл кэша {self.working_endpoints_cache_file} не найден, будет создан новый")
         except Exception as e:
             logger.warning(f"⚠️  Ошибка загрузки кэша endpoint'ов: {e}")
             self.working_endpoints_cache = {}
-    
+
     def _save_working_endpoints_cache(self) -> None:
-        """Сохраняет кэш рабочих endpoint'ов в файл."""
+        """Сохраняет кэш рабочих endpoint'ов в файл с timestamp для TTL."""
         try:
+            data = {
+                '_cached_at': time.time(),
+                'endpoints': self.working_endpoints_cache
+            }
             with open(self.working_endpoints_cache_file, 'w', encoding='utf-8') as f:
-                json.dump(self.working_endpoints_cache, f, indent=2, ensure_ascii=False)
+                json.dump(data, f, indent=2, ensure_ascii=False)
             logger.info(f"✅ Кэш рабочих endpoint'ов сохранен в {self.working_endpoints_cache_file}")
         except Exception as e:
             logger.error(f"❌ Ошибка сохранения кэша endpoint'ов: {e}")
-    
+
     def _log_request_details(self, request: requests.PreparedRequest) -> None:
         """
         Логирует детали HTTP запроса для отладки.
@@ -177,18 +206,25 @@ class OpenEdxApiClient:
         try:
             # Шаг 1: Получаем главную страницу для установки начальных cookies
             logger.debug("Получение главной страницы для установки cookies")
-            homepage_response = self.session.get(self.base_url, timeout=30)
-            
+            homepage_response = self.session.get(
+                self.base_url,
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT)
+            )
+
             # Извлекаем CSRF-токен из cookies
             csrftoken = self.session.cookies.get('csrftoken')
             if not csrftoken:
                 logger.warning("CSRF-токен не найден в cookies после загрузки главной страницы")
                 # Попытка получить CSRF через API
                 csrf_url = f"{self.base_url}/csrf/api/v1/token"
-                csrf_response = self.session.get(csrf_url, headers={
-                    "X-Requested-With": "XMLHttpRequest",
-                    "Referer": self.base_url + "/"
-                }, timeout=30)
+                csrf_response = self.session.get(
+                    csrf_url,
+                    headers={
+                        "X-Requested-With": "XMLHttpRequest",
+                        "Referer": self.base_url + "/"
+                    },
+                    timeout=(CONNECT_TIMEOUT, READ_TIMEOUT)
+                )
                 
                 if csrf_response.status_code == 200:
                     csrf_data = csrf_response.json()
@@ -232,7 +268,7 @@ class OpenEdxApiClient:
                 login_post_url,
                 data=login_data,
                 headers=login_headers,
-                timeout=30
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT)
             )
             
             logger.debug(f"Статус ответа входа: {login_response.status_code}")
@@ -322,8 +358,11 @@ class OpenEdxApiClient:
         try:
             # Попытка 1: Стандартный endpoint
             user_url = f"{self.base_url}/api/user/v1/me"
-            response = self.session.get(user_url, timeout=30)
-            
+            response = self.session.get(
+                user_url,
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT)
+            )
+
             if response.status_code == 200:
                 try:
                     user_info = response.json()
@@ -332,24 +371,30 @@ class OpenEdxApiClient:
                     return user_info
                 except json.JSONDecodeError:
                     logger.warning("⚠️ Не удалось распарсить ответ о пользователе")
-            
+
             # Попытка 2: Страница профиля
             profile_url = f"{self.base_url}/u/{settings.OPENEDU_CLIENT_ID}"
-            profile_response = self.session.get(profile_url, timeout=30)
+            profile_response = self.session.get(
+                profile_url,
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT)
+            )
             if profile_response.status_code == 200:
                 logger.info("✅ Пользователь имеет доступ к странице профиля, вероятно имеет права staff")
                 return {"username": settings.OPENEDU_CLIENT_ID, "is_staff": True, "is_superuser": False}
-            
+
             # Попытка 3: Админка
             admin_url = f"{self.base_url}/admin/"
-            admin_response = self.session.get(admin_url, timeout=30)
+            admin_response = self.session.get(
+                admin_url,
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT)
+            )
             if admin_response.status_code == 200:
                 logger.info("✅ Пользователь имеет доступ к админке - права подтверждены")
                 return {"username": settings.OPENEDU_CLIENT_ID, "is_staff": True, "is_superuser": True}
-            
+
             logger.warning("⚠️ Не удалось определить права пользователя, предполагаем базовые права")
             return {"username": settings.OPENEDU_CLIENT_ID, "is_staff": False, "is_superuser": False}
-            
+
         except Exception as e:
             logger.error(f"❌ Ошибка получения информации о пользователе: {str(e)}", exc_info=True)
             return {"username": settings.OPENEDU_CLIENT_ID, "is_staff": False, "is_superuser": False}
@@ -389,7 +434,11 @@ class OpenEdxApiClient:
                 }
 
                 logger.debug(f"Запрос курсов, страница {page}")
-                response = self.session.get(url, params=params, timeout=30)
+                response = self.session.get(
+                    url,
+                    params=params,
+                    timeout=(CONNECT_TIMEOUT, READ_TIMEOUT)
+                )
 
                 if response.status_code == 200:
                     try:
@@ -428,38 +477,7 @@ class OpenEdxApiClient:
         finally:
             # Очищаем контекст после завершения операции
             clear_log_context()
-    
-    def _retry_operation(self, operation, max_retries: int = 2, delay: int = 5):
-        """
-        Повторяет выполнение операции при возникновении ошибок с экспоненциальной задержкой.
-        
-        Выполняет указанную операцию до max_retries раз в случае возникновения исключений.
-        Между попытками делает паузу, которая увеличивается в 2 раза после каждой неудачной попытки.
-        
-        Args:
-            operation (callable): Функция или callable объект, который нужно выполнить.
-            max_retries (int, optional): Максимальное количество попыток выполнения. По умолчанию 2.
-            delay (int, optional): Начальная задержка между попытками в секундах. По умолчанию 5.
-            
-        Returns:
-            Any: Результат выполнения операции, если она завершилась успешно.
-            
-        Raises:
-            Exception: Исключение, возникшее при последней неудачной попытке выполнения операции.
-        """
-        for attempt in range(max_retries):
-            try:
-                return operation()
-            except Exception as e:
-                logger.warning(f"🔄 Попытка {attempt + 1}/{max_retries} не удалась: {str(e)}")
-                if attempt < max_retries - 1:
-                    logger.info(f"⏱️ Повтор через {delay} секунд...")
-                    time.sleep(delay)
-                    delay *= 2  # Экспоненциальная задержка
-                else:
-                    logger.error("❌ Все попытки исчерпаны")
-                    raise
-    
+
     def generate_report(self, course_id: str, course_name: str, report_definition: ReportDefinition) -> Dict[str, Any]:
         """
         Генерирует отчет указанного типа для курса через Instructor API.
@@ -506,7 +524,10 @@ class OpenEdxApiClient:
             csrftoken = self.session.cookies.get('csrftoken')
             if not csrftoken:
                 logger.warning("⚠️ CSRF-токен отсутствует в сессии, выполняем повторный GET запрос")
-                self.session.get(self.base_url, timeout=30)
+                self.session.get(
+                    self.base_url,
+                    timeout=(CONNECT_TIMEOUT, READ_TIMEOUT)
+                )
                 csrftoken = self.session.cookies.get('csrftoken')
             
             if not csrftoken:
@@ -533,19 +554,20 @@ class OpenEdxApiClient:
                     "USE-JWT-COOKIE": "true",
                     "Origin": self.base_url
                 }
-                
+
                 for endpoint in report_definition.trigger_endpoints:
                     url = f"{self.base_url}/courses/{clean_course_id}/instructor/api/{endpoint}"
                     logger.debug(f"📤 Попытка генерации отчета через endpoint: {endpoint}")
-                    
+
                     try:
                         # Выполняем POST запрос для генерации отчета
-                        response = self.session.post(url, headers=headers, data={}, timeout=300)
-                        
-                        # Логируем детали для отладки
-                        self._log_request_details(response.request)
-                        self._log_response_details(response)
-                        
+                        response = self.session.post(
+                            url,
+                            headers=headers,
+                            data={},
+                            timeout=(CONNECT_TIMEOUT, READ_TIMEOUT * 10)  # Для генерации отчётов увеличенный timeout
+                        )
+
                         # Проверяем статус ответа
                         if response.status_code == 200:
                             working_endpoint = endpoint
@@ -567,7 +589,7 @@ class OpenEdxApiClient:
                                 # Для других ошибок сохраняем исключение и пробуем следующий endpoint
                                 last_exception = Exception(f"Endpoint '{endpoint}' вернул статус {response.status_code}")
                                 continue
-                                
+
                     except RequestException as e:
                         logger.warning(f"⚠️  Сетевая ошибка при попытке через endpoint '{endpoint}': {str(e)}")
                         last_exception = e
@@ -576,7 +598,7 @@ class OpenEdxApiClient:
                         logger.warning(f"⚠️  Ошибка при попытке через endpoint '{endpoint}': {str(e)}")
                         last_exception = e
                         continue
-                
+
                 # Если ни один endpoint не сработал, логируем ошибку, но не выбрасываем исключение
                 if working_endpoint is None:
                     if last_exception:
@@ -598,9 +620,14 @@ class OpenEdxApiClient:
             
             logger.debug(f"📤 Отправка запроса на генерацию отчета '{report_definition.key}' для курса {clean_course_id}")
             logger.debug(f"🔗 URL: {url}")
-            
+
             # Выполняем POST запрос для генерации отчета
-            response = self.session.post(url, headers=headers, data={}, timeout=300)
+            response = self.session.post(
+                url,
+                headers=headers,
+                data={},
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT * 10)  # Для генерации отчётов увеличенный timeout
+            )
             
             # Логируем детали для отладки
             self._log_request_details(response.request)

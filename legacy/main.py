@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from config.settings import settings
 from config.logging_config import setup_logging, get_logger
 from api.client import OpenEdxApiClient, ReportDefinition
+from utils.retry import retry_operation
 
 # -----------------------------
 # Настройка логгера
@@ -130,45 +131,6 @@ def resolve_report_definitions(keys: Sequence[str]) -> List[ReportDefinition]:
             raise KeyError(f"Unknown report key: {key}")
         definitions.append(REPORT_DEFINITIONS[key])
     return definitions
-
-
-def retry_operation(operation, max_retries=2, delay=5):
-    """
-    Повторяет выполнение операции при возникновении ошибок с экспоненциальной задержкой.
-    
-    Выполняет указанную операцию до max_retries раз в случае возникновения исключений.
-    Между попытками делает паузу, которая увеличивается в 2 раза после каждой неудачной попытки.
-    
-    Args:
-        operation (callable): Функция или callable объект, который нужно выполнить.
-        max_retries (int, optional): Максимальное количество попыток выполнения. По умолчанию 2.
-        delay (int, optional): Начальная задержка между попытками в секундах. По умолчанию 5.
-        
-    Returns:
-        Any: Результат выполнения операции, если она завершилась успешно.
-        
-    Raises:
-        Exception: Исключение, возникшее при последней неудачной попытке выполнения операции.
-        
-    Example:
-        >>> def risky_operation():
-        ...     # Какая-то операция, которая может завершиться ошибкой
-        ...     pass
-        >>>
-        >>> result = retry_operation(risky_operation, max_retries=3, delay=2)
-    """
-    for attempt in range(max_retries):
-        try:
-            return operation()
-        except Exception as e:
-            logger.warning(f"🔄 Попытка {attempt + 1}/{max_retries} не удалась: {str(e)}")
-            if attempt < max_retries - 1:
-                logger.info(f"⏱️ Повтор через {delay} секунд...")
-                time.sleep(delay)
-                delay *= 2  # Экспоненциальная задержка
-            else:
-                logger.error("❌ Все попытки исчерпаны")
-                raise
 
 
 def parse_arguments() -> Tuple[List[ReportDefinition], bool, str]:
