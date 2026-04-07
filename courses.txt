@@ -1,0 +1,10 @@
+# Список course_id для генерации отчетов
+# Сгенерировано автоматически из 71 имен файлов
+# Уникальных курсов: 28
+
+course-v1:UrFU+FSSCTECHPRSTPROG+2026_spring
+course-v1:UrFU+PYTHON+2025_fall
+course-v1:UrFU+DISTRGENOPERMOD+2026_spring
+course-v1:UrFU+PUBLSPEAK+2026_spring
+course-v1:UrFU+CPESOC.c.Hu-0128+2026_spring
+course-v1:UrFU+IHA.b.Hu-0061+2026_spring

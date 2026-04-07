@@ -1,34 +1,31 @@
-# nicegui_reports_fixed.py
+"""NiceGUI-интерфейс для просмотра и скачивания отчётов Open edX."""
+
 import os
-import logging
+import math
 import pandas as pd
 from datetime import datetime, timezone
 from nicegui import ui, run
+
 from course_reports import (
     get_all_courses,
     scan_grade_reports,
     process_courses_data,
     GRADES_DIR,
 )
-import math
-
-# === НАСТРОЙКИ ===
-DAYS_OK = 5
-DEFAULT_DAYS_MAX = 30
+from config.settings import settings
+from config.logging_config import setup_logging, get_logger, log_context
 
 # === ЛОГИРОВАНИЕ ===
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s",
-    handlers=[
-        logging.FileHandler("reports.log"),
-        logging.StreamHandler(),
-    ],
-)
-logger = logging.getLogger(__name__)
+setup_logging()
+logger = get_logger(__name__)
+
+# Константы
+DEFAULT_DAYS_MAX = settings.REPORT_FRESHNESS_DAYS * 6
 
 
 class ReportsApp:
+    """Приложение NiceGUI для отображения отчётов."""
+
     def __init__(self):
         # Данные
         self.courses: list = []
@@ -40,7 +37,7 @@ class ReportsApp:
         self.selected_course: str = "Все"
         self.selected_type: str = "Все"
         self.selected_run: str = "Все"
-        self.selected_days: int = DEFAULT_DAYS_MAX
+        self.selected_days: int = settings.REPORT_FRESHNESS_DAYS
 
         # UI widgets
         self.status_label = None
@@ -49,6 +46,7 @@ class ReportsApp:
         self.run_select = None
         self.days_slider = None
         self.table = None
+        self._slots_initialized = False
 
         self.setup_routes()
         self.setup_ui()
@@ -57,9 +55,12 @@ class ReportsApp:
     def setup_routes(self):
         @ui.page("/download/{filename}")
         async def download_file(filename: str):
-            file_path = os.path.join(GRADES_DIR, filename)
+            grades_dir = os.path.join(
+                os.environ.get("TUTOR_ROOT", "../.."),
+                "data/openedx-media/grades",
+            )
+            file_path = os.path.join(grades_dir, filename)
             if os.path.exists(file_path):
-                # Возвращаем download напрямую
                 return await ui.download(file_path, filename)
             ui.label("Файл не найден")
 
@@ -68,7 +69,7 @@ class ReportsApp:
         @ui.page("/")
         def main_page():
             with ui.column().classes("w-full p-4"):
-                ui.label("📊 Отчеты по курсам Open edX").classes("text-xl font-bold")
+                ui.label("📊 Отчёты по курсам Open edX").classes("text-xl font-bold")
 
                 # Статус
                 self.status_label = ui.label("Загрузка данных...").classes("text-lg")
@@ -85,7 +86,7 @@ class ReportsApp:
                         .on("update:model-value", lambda e: self.apply_filters())
                     )
                     self.type_select = (
-                        ui.select(options=["Все"], label="Тип отчета")
+                        ui.select(options=["Все"], label="Тип отчёта")
                         .classes("min-w-48")
                         .bind_value(self, "selected_type")
                         .on("update:model-value", lambda e: self.apply_filters())
@@ -105,45 +106,45 @@ class ReportsApp:
                             .bind_value(self, "selected_days")
                             .on("update:model-value", lambda e: self.apply_filters())
                         )
-                        ui.label("Макс. дней с отчета")
+                        ui.label("Макс. дней с отчёта")
 
                 # Таблица
                 self.table = ui.table(columns=[], rows=[]).classes("w-full mt-4")
 
     # --- Загрузка данных ---
     async def load_data(self):
-        try:
-            self.status_label.set_text("Загружаем список курсов...")
-            self.courses = await run.io_bound(get_all_courses)
-            logger.info("Успешно загружено %d курсов", len(self.courses))
+        with log_context(interface="nicegui"):
+            try:
+                self.status_label.set_text("Загружаем список курсов...")
+                self.courses = await run.io_bound(get_all_courses)
+                logger.info("Успешно загруровано %d курсов", len(self.courses))
 
-            self.status_label.set_text("Сканируем отчеты...")
-            self.df_reports = await run.io_bound(scan_grade_reports, GRADES_DIR)
-            logger.info("Сканирование завершено. Файлов: %d", len(self.df_reports))
+                self.status_label.set_text("Сканируем отчёты...")
+                self.df_reports = await run.io_bound(scan_grade_reports, GRADES_DIR)
+                logger.info("Сканирование завершено. Файлов: %d", len(self.df_reports))
 
-            # Сводная таблица
-            self.df_all = await run.io_bound(
-                process_courses_data, self.courses, self.df_reports
-            )
-
-            # Гарантируем корректные типы для числовых полей
-            if not self.df_all.empty and "Дней с отчета" in self.df_all.columns:
-                self.df_all["Дней с отчета"] = pd.to_numeric(
-                    self.df_all["Дней с отчета"], errors="coerce"
+                # Сводная таблица
+                self.df_all = await run.io_bound(
+                    process_courses_data, self.courses, self.df_reports
                 )
 
-            # Обновляем фильтры и таблицу
-            self.update_filters()
-            self.apply_filters()
-            self.status_label.set_text("")
-        except Exception as e:
-            logger.exception("Ошибка загрузки данных: %s", e)
-            self.status_label.set_text(f"Ошибка загрузки данных: {e}")
+                # Гарантируем корректные типы для числовых полей
+                if not self.df_all.empty and "Дней с отчёта" in self.df_all.columns:
+                    self.df_all["Дней с отчёта"] = pd.to_numeric(
+                        self.df_all["Дней с отчёта"], errors="coerce"
+                    )
+
+                # Обновляем фильтры и таблицу
+                self.update_filters()
+                self.apply_filters()
+                self.status_label.set_text("")
+            except Exception as e:
+                logger.exception("Ошибка загрузки данных: %s", e)
+                self.status_label.set_text(f"Ошибка загрузки данных: {e}")
 
     # --- Обновление значений фильтров и слайдера ---
     def update_filters(self):
         if self.df_all.empty:
-            # Нечего обновлять
             for sel in (self.course_select, self.type_select, self.run_select):
                 if sel:
                     sel.set_options(["Все"])
@@ -163,20 +164,18 @@ class ReportsApp:
             return ["Все"] + sorted(values)
 
         self.course_select.set_options(safe_options("Название курса"))
-        self.type_select.set_options(safe_options("Тип отчета"))
+        self.type_select.set_options(safe_options("Тип отчёта"))
         self.run_select.set_options(safe_options("Запуск курса"))
 
-        # Слайдер дней: учитываем максимум по данным, но ставим разумный минимум
-        series = pd.to_numeric(self.df_all["Дней с отчета"], errors="coerce")
+        # Слайдер дней
+        series = pd.to_numeric(self.df_all["Дней с отчёта"], errors="coerce")
         if series.empty or series.dropna().empty:
-            min_days_in_data, max_days_in_data = 0, 0
+            max_days_in_data = 0
         else:
-            min_days_in_data = int(series.min())
             max_val = series.max()
             max_days_in_data = int(max_val) if not math.isnan(max_val) else 0
         new_max = max(max_days_in_data, DEFAULT_DAYS_MAX)
 
-        # Сохраняем текущее значение в пределах нового диапазона
         if self.days_slider:
             self.days_slider.min = 0
             self.days_slider.max = new_max
@@ -188,7 +187,7 @@ class ReportsApp:
         if self.df_all.empty:
             self.filtered = pd.DataFrame()
         else:
-            df = self.df_all.copy()
+            df = self.df_all
 
             # Текстовые фильтры
             if (
@@ -200,9 +199,9 @@ class ReportsApp:
             if (
                 self.selected_type
                 and self.selected_type != "Все"
-                and "Тип отчета" in df.columns
+                and "Тип отчёта" in df.columns
             ):
-                df = df[df["Тип отчета"] == self.selected_type]
+                df = df[df["Тип отчёта"] == self.selected_type]
             if (
                 self.selected_run
                 and self.selected_run != "Все"
@@ -210,12 +209,12 @@ class ReportsApp:
             ):
                 df = df[df["Запуск курса"] == self.selected_run]
 
-            # Числовой фильтр по дням: пропуски пропускаем (считаем подходящими)
-            if "Дней с отчета" in df.columns:
-                days = pd.to_numeric(df["Дней с отчета"], errors="coerce")
+            # Числовой фильтр по дням
+            if "Дней с отчёта" in df.columns:
+                days = pd.to_numeric(df["Дней с отчёта"], errors="coerce")
                 df = df[days.isna() | (days <= int(self.selected_days or 0))]
 
-            # Фильтр: не отрисовывать строки без файла отчета
+            # Фильтр: не отрисовывать строки без файла отчёта
             if "Файл" in df.columns:
                 df = df[df["Файл"].notna() & (df["Файл"] != "")]
 
@@ -229,54 +228,49 @@ class ReportsApp:
         table_data = self.filtered.copy()
 
         columns = [
-            {
-                "name": "course_name",
-                "label": "Название курса",
-                "field": "Название курса",
-                "align": "left",
-            },
+            {"name": "course_name", "label": "Название курса", "field": "Название курса", "align": "left"},
             {"name": "course_id", "label": "Курс", "field": "Курс"},
             {"name": "course_start", "label": "Запуск курса", "field": "Запуск курса"},
-            {"name": "report_type", "label": "Тип отчета", "field": "Тип отчета"},
-            {
-                "name": "last_report",
-                "label": "Последний отчет",
-                "field": "Последний отчет",
-                "sortable": True,
-            },
-            {
-                "name": "days_since_report",
-                "label": "Дней с отчета",
-                "field": "Дней с отчета",
-                "sortable": True,
-            },
+            {"name": "report_type", "label": "Тип отчёта", "field": "Тип отчёта"},
+            {"name": "last_report", "label": "Последний отчёт", "field": "Последний отчёт", "sortable": True},
+            {"name": "days_since_report", "label": "Дней с отчёта", "field": "Дней с отчёта", "sortable": True},
             {"name": "download", "label": "Скачать", "field": "Скачать"},
         ]
 
         self.table.columns = columns
         self.table.rows = table_data.to_dict("records") if not table_data.empty else []
-        self.table.add_slot(
-            "body-cell-days_since_report",
-            """
-            <q-td key="days_since_report" :style="props.value > 5 ? 'background-color:pink' : 'background-color:inherit'" :props="props">
-                <q-badge>
-                    {{ props.value }}
-                </q-badge>
-            </q-td>
-        """,
-        )
-        self.table.add_slot(
-            "body-cell-download",
-            """
-            <q-td :props="props">
-                <q-btn label="Скачать" @click="() => $parent.$emit('download', props.row)" flat />
-            </q-td>
-        """,
-        )
-        self.table.on("download", lambda e: ui.download.file(e.args["Файл"]))
+
+        # Инициализируем слоты только один раз
+        if not self._slots_initialized:
+            self.table.add_slot(
+                "body-cell-days_since_report",
+                """
+                <q-td key="days_since_report" :style="props.value > 5 ? 'background-color:pink' : 'background-color:inherit'" :props="props">
+                    <q-badge>{{ props.value }}</q-badge>
+                </q-td>
+                """,
+            )
+            self.table.add_slot(
+                "body-cell-download",
+                """
+                <q-td :props="props">
+                    <q-btn label="Скачать" @click="() => $parent.$emit('download', props.row)" flat />
+                </q-td>
+                """,
+            )
+            self._slots_initialized = True
+
+        # Привязываем событие скачивания
+        self.table.on("download", lambda e: self._handle_download(e))
+
+    def _handle_download(self, event):
+        """Обработчик события скачивания файла."""
+        file_path = event.args.get("Файл")
+        if file_path and os.path.exists(file_path):
+            ui.download(file_path)
 
 
 # --- Запуск приложения ---
 if __name__ in {"__main__", "__mp_main__"}:
     app = ReportsApp()
-    ui.run(title="Отчеты по курсам Open edX", dark=True, reload=True, port=8080)
+    ui.run(title="Отчёты по курсам Open edX", dark=True, reload=True, port=8080)
