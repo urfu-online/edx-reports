@@ -30,6 +30,10 @@ class Settings:
         self.CACHE_DIR: Path = Path(os.getenv("CACHE_DIR", "./cache"))
         self.COURSES_FILE: Path = Path(os.getenv("COURSES_FILE", "./courses.txt"))
 
+        # Настройки отчётности
+        self.REPORT_FRESHNESS_DAYS: int = int(os.getenv("REPORT_FRESHNESS_DAYS", "5"))
+        self.MAX_API_PAGES: int = int(os.getenv("MAX_API_PAGES", "10"))
+
         # Создание необходимых директорий
         self._create_directories()
 

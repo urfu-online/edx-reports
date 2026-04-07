@@ -2,6 +2,7 @@
 Модуль настройки логирования.
 
 Использует contextvars для потокобезопасного контекстного логирования.
+Поддерживает стек контекста через Token для корректной работы с вложенными вызовами.
 """
 
 import logging
@@ -12,13 +13,15 @@ import yaml
 import os
 from pathlib import Path
 from typing import Optional, Dict, Any
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
+from contextlib import contextmanager
 from datetime import datetime
 
 from .settings import settings
 
-# Потокобезопасный контекст логирования через contextvars
+# Стек полных состояний контекста для поддержки вложенности через log_context
 _log_context: ContextVar[Dict[str, Any]] = ContextVar('log_context', default={})
+_context_stack: ContextVar[list] = ContextVar('context_stack', default=[])
 
 
 class ContextFilter(logging.Filter):
@@ -139,8 +142,19 @@ def load_logging_config() -> Dict[str, Any]:
     }
 
 
+# Флаг для предотвращения повторной инициализации логирования
+_logging_initialized = False
+
+
 def setup_logging() -> None:
-    """Настройка системы логирования с ротацией и JSON форматом"""
+    """Настройка системы логирования с ротацией и JSON форматом.
+
+    Вызывается только один раз — последующие вызовы игнорируются.
+    """
+    global _logging_initialized
+    if _logging_initialized:
+        return
+
     try:
         # Создание директории для логов
         settings.LOG_FILE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -155,10 +169,13 @@ def setup_logging() -> None:
         logging.getLogger("urllib3").setLevel(logging.WARNING)
         logging.getLogger("requests").setLevel(logging.WARNING)
 
+        _logging_initialized = True
+
     except Exception as e:
         # Резервная конфигурация в случае ошибки
         print(f"Ошибка настройки логирования, используется резервная конфигурация: {e}")
         setup_fallback_logging()
+        _logging_initialized = True
 
 
 def setup_fallback_logging() -> None:
@@ -214,8 +231,50 @@ def set_log_context(key: str, value: Any) -> None:
 
 
 def clear_log_context() -> None:
-    """Очистка контекстной информации для логов (потокобезопасно)."""
-    _log_context.set({})
+    """
+    Очистка всей контекстной информации (потокобезопасно).
+
+    Для вложенного контекста используйте контекстный менеджер log_context().
+    """
+    stack = _context_stack.get().copy()
+    if stack:
+        # Восстанавливаем предыдущее состояние
+        prev_context = stack.pop()
+        _log_context.set(prev_context)
+        _context_stack.set(stack)
+    else:
+        _log_context.set({})
+
+
+@contextmanager
+def log_context(**kwargs):
+    """
+    Контекстный менеджер для удобной установки/восстановления контекста логирования.
+
+    Сохраняет полное текущее состояние и восстанавливает его при выходе.
+
+    Пример использования:
+        with log_context(operation="generate_reports", course_id=course_id):
+            # код, логи которого будут содержать контекст
+            ...
+    """
+    # Сохраняем текущее состояние в стек
+    current = _log_context.get().copy()
+    stack = _context_stack.get().copy()
+    stack.append(current)
+    _context_stack.set(stack)
+
+    # Устанавливаем новый контекст
+    new_context = current.copy()
+    for key, value in kwargs.items():
+        new_context[key] = value
+    _log_context.set(new_context)
+
+    try:
+        yield
+    finally:
+        # Восстанавливаем предыдущее состояние
+        clear_log_context()
 
 
 def get_log_context() -> Dict[str, Any]:

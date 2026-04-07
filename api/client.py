@@ -114,15 +114,16 @@ class OpenEdxApiClient:
 
     def __init__(self):
         """Инициализация клиента API"""
-        self.session = requests.Session()
-        self.session.timeout = DEFAULT_TIMEOUT
+        self.session: Optional[requests.Session] = None
         self.base_url = settings.OPENEDU_ROOT_URL.rstrip("/")
         self.working_endpoints_cache: Dict[str, str] = {}
         self.working_endpoints_cache_file = settings.CACHE_DIR / "working_endpoints_cache.json"
         self._load_working_endpoints_cache()
 
-        # Заголовки по умолчанию
-        self.session.headers.update({
+    def _create_session(self) -> requests.Session:
+        """Создаёт и настраивает новую сессию с заголовками браузера."""
+        session = requests.Session()
+        session.headers.update({
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
             "Accept-Language": "ru-RU,ru;q=0.8,en-US;q=0.5,en;q=0.3",
@@ -135,7 +136,25 @@ class OpenEdxApiClient:
             "Sec-Fetch-User": "?1",
             "Cache-Control": "max-age=0",
         })
-    
+        return session
+
+    def __enter__(self):
+        """Контекстный менеджер: создаёт сессию при входе."""
+        self.session = self._create_session()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """Контекстный менеджер: закрывает сессию при выходе."""
+        self.close()
+        return False
+
+    def close(self) -> None:
+        """Закрывает HTTP-сессию и сохраняет кэш endpoint'ов."""
+        self._save_working_endpoints_cache()
+        if self.session:
+            self.session.close()
+            self.session = None
+
     def _load_working_endpoints_cache(self) -> None:
         """
         Загружает кэш рабочих endpoint'ов из файла с проверкой TTL.
@@ -182,13 +201,18 @@ class OpenEdxApiClient:
     def _log_request_details(self, request: requests.PreparedRequest) -> None:
         """
         Логирует детали HTTP запроса для отладки.
+        Маскирует чувствительные данные (пароли, токены).
         """
         logger.debug(f"URL: {request.url}")
         logger.debug(f"Method: {request.method}")
         logger.debug(f"Headers: {json.dumps(dict(request.headers), indent=2)}")
         if request.body:
             body_content = request.body.decode() if isinstance(request.body, bytes) else request.body
-            logger.debug(f"Body: {body_content[:500]}{'...' if len(body_content) > 500 else ''}")
+            # Маскируем пароль и CSRF-токен
+            import re
+            sanitized = re.sub(r'(password=)[^&]*', r'\1***', body_content)
+            sanitized = re.sub(r'(csrftoken=)[^&]*', r'\1***', sanitized)
+            logger.debug(f"Body: {sanitized[:500]}{'...' if len(sanitized) > 500 else ''}")
     
     def _log_response_details(self, response: requests.Response) -> None:
         """
@@ -252,24 +276,9 @@ class OpenEdxApiClient:
         set_log_context("base_url", self.base_url)
         
         logger.info("Создание сессии с аутентификацией через /login_ajax")
-        
-        # Создаем новую сессию
-        self.session = requests.Session()
-        
-        # Устанавливаем базовые заголовки, имитирующие браузер
-        self.session.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-            "Accept-Language": "ru-RU,ru;q=0.8,en-US;q=0.5,en;q=0.3",
-            "Accept-Encoding": "gzip, deflate, br",
-            "Connection": "keep-alive",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "same-origin",
-            "Sec-Fetch-User": "?1",
-            "Cache-Control": "max-age=0",
-        })
+
+        # Создаем новую сессию через фабричный метод
+        self.session = self._create_session()
         
         try:
             # Шаг 1: Получаем главную страницу для установки начальных cookies
@@ -298,14 +307,17 @@ class OpenEdxApiClient:
                     csrf_data = csrf_response.json()
                     csrftoken = csrf_data.get("csrf_token") or csrf_data.get("csrfToken")
                     if csrftoken:
-                        self.session.cookies.set('csrftoken', csrftoken, domain='courses.openedu.urfu.ru', path='/')
-                        logger.info(f"✅ CSRF-токен получен через API: {csrftoken[:10]}...")
+                        # Извлекаем домен из base_url динамически
+                        from urllib.parse import urlparse
+                        domain = urlparse(self.base_url).hostname
+                        self.session.cookies.set('csrftoken', csrftoken, domain=domain, path='/')
+                        logger.info("✅ CSRF-токен получен через API")
                     else:
                         raise Exception("CSRF-токен не найден в ответе API")
                 else:
                     raise Exception(f"Ошибка получения CSRF через API. Статус: {csrf_response.status_code}")
-            
-            logger.info(f"✅ CSRF-токен получен: {csrftoken[:10]}...")
+
+            logger.info("✅ CSRF-токен получен")
             
             # Шаг 2: Отправляем данные для входа как в connect.py
             logger.debug("Отправка данных для аутентификации через /login_ajax")
@@ -347,7 +359,7 @@ class OpenEdxApiClient:
                 try:
                     error_json = login_response.json()
                     error_msg = error_json.get("value", error_json.get("error", login_response.text))
-                except:
+                except (json.JSONDecodeError, ValueError, TypeError):
                     pass
                 logger.error(f"❌ Ошибка входа. Статус: {login_response.status_code}, Ошибка: {error_msg}")
                 # Дополнительная отладка для ошибки "Unknown user email or username"
@@ -753,33 +765,47 @@ class OpenEdxApiClient:
     
     def check_report_status(self, task_id: str) -> Dict[str, Any]:
         """
-        Проверяет статус генерации отчета по ID задачи.
-        
+        Проверяет статус генерации отчёта по ID задачи.
+
         Args:
-            task_id (str): Идентификатор задачи генерации отчета.
-            
+            task_id: Идентификатор задачи генерации отчёта.
+
         Returns:
-            Dict[str, Any]: Словарь с информацией о статусе задачи.
+            Словарь со статусом задачи или пустой словарь при ошибке.
         """
-        # TODO: Реализовать проверку статуса отчета
-        pass
-    
+        logger.warning(f"⚠️ Проверка статуса отчёта {task_id} пока не реализована")
+        return {"task_id": task_id, "status": "not_implemented"}
+
     def download_report(self, download_url: str, filename: str) -> str:
         """
-        Скачивает отчет по указанному URL.
-        
+        Скачивает отчёт по указанному URL и сохраняет в директорию кэша.
+
         Args:
-            download_url (str): URL для скачивания отчета.
-            filename (str): Имя файла для сохранения отчета.
-            
+            download_url: URL для скачивания отчёта.
+            filename: Имя файла для сохранения.
+
         Returns:
-            str: Путь к сохраненному файлу.
+            Путь к сохранённому файлу.
+
+        Raises:
+            RequestException: При сетевых ошибках.
         """
-        # TODO: Реализовать скачивание отчета
-        pass
+        import os
+        dest = os.path.join(settings.CACHE_DIR, "reports", filename)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+
+        logger.info(f"📥 Скачивание отчёта: {download_url} → {dest}")
+        response = self.session.get(
+            download_url,
+            timeout=(CONNECT_TIMEOUT, READ_TIMEOUT * 10),
+            stream=True,
+        )
+        response.raise_for_status()
+
+        with open(dest, "wb") as f:
+            for chunk in response.iter_content(chunk_size=8192):
+                f.write(chunk)
+
+        logger.info(f"✅ Отчёт сохранён: {dest}")
+        return dest
     
-    def close(self) -> None:
-        """Закрывает сессию и сохраняет кэш endpoint'ов."""
-        self._save_working_endpoints_cache()
-        if self.session:
-            self.session.close()

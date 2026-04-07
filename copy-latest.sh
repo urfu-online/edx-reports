@@ -1,12 +1,19 @@
 #!/bin/bash
-# Скрипт для копирования актуальных отчетов из grades.txt
+# Скрипт для копирования актуальных отчётов из директории с grades
 # Использует copy_latest_reports.py
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GRADES_DIR="/home/gowen/Загрузки/reports/grades" 
-TARGET_DIR="${SCRIPT_DIR}/reports"
 
-echo "📋 Копирование актуальных отчетов"
+# Определяем директорию с отчётами
+if [ -n "$TUTOR_ROOT" ]; then
+    GRADES_DIR="${TUTOR_ROOT}/data/openedx-media/grades"
+else
+    GRADES_DIR="${SCRIPT_DIR}/reports"
+fi
+
+TARGET_DIR="${SCRIPT_DIR}/latest_reports"
+
+echo "📋 Копирование актуальных отчётов"
 echo "=================================="
 echo "📂 Исходная директория: ${GRADES_DIR}"
 echo "📂 Целевая директория: ${TARGET_DIR}"
@@ -20,4 +27,9 @@ if [ ! -d "${GRADES_DIR}" ]; then
 fi
 
 # Запускаем скрипт копирования
-python3 "${SCRIPT_DIR}/copy_latest_reports.py" "${GRADES_DIR}" "${TARGET_DIR}" --courses "${SCRIPT_DIR}/courses.txt"
+COURSES_FILE="${SCRIPT_DIR}/courses.txt"
+if [ -f "$COURSES_FILE" ]; then
+    python3 "${SCRIPT_DIR}/copy_latest_reports.py" "${GRADES_DIR}" "${TARGET_DIR}" --courses "${COURSES_FILE}"
+else
+    python3 "${SCRIPT_DIR}/copy_latest_reports.py" "${GRADES_DIR}" "${TARGET_DIR}"
+fi
